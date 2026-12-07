@@ -47,7 +47,11 @@ class Uploader(private val api: NeutrinoApi, private val keyCheck: DeviceKeyChec
         tempDir.mkdirs()
         val cipher = File.createTempFile("np-upload-", ".bin", tempDir)
         try {
-            cipher.outputStream().buffered().use { out -> source.open().use { SecretStream.encryptNeb1(it, out, dek, source.length) } }
+            // NEB1; video seekable (alg 0x02, neutrino#352) so it can be scrubbed, pictures sequential.
+            val alg = FileCrypto.neb1AlgFor(source.mimeType)
+            cipher.outputStream().buffered().use { out ->
+                source.open().use { SecretStream.encryptNeb1(it, out, dek, source.length, alg = alg) }
+            }
             val metadata = FileCrypto.encryptMetadata(source.name, source.mimeType, dek)
             val sealed = FileCrypto.sealDek(dek, active.publicKey)
             dek.fill(0)

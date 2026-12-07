@@ -11,6 +11,7 @@ import com.neutrino.photos.core.service.ImportPipeline
 import com.neutrino.photos.core.service.MediaContentService
 import com.neutrino.photos.core.service.PhotoLibrary
 import com.neutrino.photos.core.service.PreparedMedia
+import com.neutrino.photos.core.service.UploadSource
 import com.neutrino.photos.core.service.Uploader
 import com.neutrino.shared.core.FakeServer
 import com.neutrino.shared.core.api.NeutrinoApps
@@ -182,6 +183,18 @@ class ServicesTest {
     private fun prepared(bytes: ByteArray, name: String = "PXL_1.jpg", preview: ByteArray? = null, facts: MediaFacts = MediaFacts()): PreparedMedia {
         val f = File(tmp, "staged-${UUID.randomUUID()}").apply { writeBytes(bytes) }
         return PreparedMedia(f, name, "image/jpeg", thumbnailJpeg = byteArrayOf(9, 8, 7), previewJpeg = preview, facts = facts, isFavorite = true)
+    }
+
+    @Test
+    fun videoIsWrittenSeekableAndPicturesSequential() = runBlocking {
+        // NEB1 alg 0x02 for video (neutrino#352): any chunk opens alone, so a player can scrub.
+        val uploader = Uploader(api, check, File(tmp, "up-alg"))
+        val bytes = Random.nextBytes(10_000)
+        for ((name, mime, alg) in listOf(Triple("clip.mp4", "video/mp4", 2), Triple("a.jpg", "image/jpeg", 1))) {
+            val blob = fake.files[uploader.upload(UploadSource.of(bytes, name, mime), null).id]!!.blob
+            assertEquals(name, alg, blob[5].toInt())
+            assertEquals(name, 44L + bytes.size + (if (alg == 2) 16 else 17), blob.size.toLong())
+        }
     }
 
     @Test
