@@ -2,6 +2,7 @@ package com.neutrino.photos.core
 
 import com.neutrino.photos.core.api.PhotosApi
 import com.neutrino.photos.core.media.ByteSource
+import com.neutrino.photos.core.media.FlatTimeline
 import com.neutrino.photos.core.media.Grouping
 import com.neutrino.photos.core.media.MediaFacts
 import com.neutrino.photos.core.media.MotionPhoto
@@ -124,6 +125,18 @@ class TimelineTest {
         val old = item("old", taken = "2020-01-01T00:00:00Z")
         val new = item("new", taken = "2026-05-01T00:00:00Z")
         assertEquals(listOf("new", "undated", "old"), Timeline.visible(listOf(old, undated, new)).map { it.id })
+    }
+
+    @Test fun flatTimelineFindsEveryPhotoAndItsMonth() {
+        val photos = listOf(item("a", taken = "2026-05-02T12:00:00Z"), item("b", taken = "2026-05-01T12:00:00Z"),
+            item("c", taken = "2026-03-10T12:00:00Z"), item("d", taken = "2025-12-10T12:00:00Z"), item("e", taken = "2025-12-09T12:00:00Z"))
+        val flat = FlatTimeline(Timeline.sections(photos, Grouping.MONTH, java.time.ZoneOffset.UTC))
+        assertEquals(listOf("2026-05", "2026-03", "2025-12"), flat.sections.map { it.key })
+        assertEquals(listOf(0, 3, 5), flat.sections.map { it.cell })
+        assertEquals(photos, flat.photos)
+        assertEquals(listOf(0, 0, 1, 2, 2), photos.indices.map(flat::sectionOf))
+        photos.forEachIndexed { i, p -> assertEquals(FlatTimeline.Cell.Photo(p, i), flat.cells[flat.cellOf(i)]) }
+        assertTrue(FlatTimeline(emptyList()).cells.isEmpty())
     }
 
     @Test fun groupsByDayMonthYear() {

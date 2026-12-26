@@ -24,11 +24,14 @@ import java.time.Instant
  * hides the claimed ones), the archive and the trash. Changes are applied here first and undone if
  * the server refuses, so a tap never waits on the network. The listing is kept on disk, so the
  * timeline draws from the last answer before the server gives this one — and still draws offline.
+ *
+ * A slow device passes [readCacheNow] false and calls [restore] and [load] off the main thread: tens
+ * of thousands of records take seconds to parse on a TV.
  */
-class PhotoLibrary(private val api: PhotosApi, private val scope: CoroutineScope, private val cacheFile: File) {
+class PhotoLibrary(private val api: PhotosApi, private val scope: CoroutineScope, private val cacheFile: File, readCacheNow: Boolean = true) {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-    private val _items = MutableStateFlow(readCache())
+    private val _items = MutableStateFlow(if (readCacheNow) readCache() else emptyList())
     val items: StateFlow<List<MediaItem>> = _items.asStateFlow()
     val archived = MutableStateFlow<List<MediaItem>>(emptyList())
     val trash = MutableStateFlow<List<MediaItem>>(emptyList())
@@ -39,11 +42,32 @@ class PhotoLibrary(private val api: PhotosApi, private val scope: CoroutineScope
     /** Bumps on every change, for anything that caches work derived from the library. */
     val revision = MutableStateFlow(0L)
 
+    /** Bumped by [reset], so a listing still in flight at sign-out is dropped rather than shown or saved. */
+    private var generation = 0
+    private val listing = Any()
+
+    /** Publishes [items] unless the library was reset since [from]. */
+    private fun publish(from: Int, items: List<MediaItem>, save: Boolean): Boolean = synchronized(listing) {
+        if (generation != from) return false
+        _items.value = items
+        if (save) writeCache()
+        true
+    }
+
+    private fun currentGeneration() = synchronized(listing) { generation }
+
+    /** Shows the last listing kept on disk, unless a newer one is already here. */
+    fun restore() {
+        val from = currentGeneration()
+        val cached = readCache()
+        if (cached.isNotEmpty() && _items.value.isEmpty()) publish(from, cached, save = false)
+    }
+
     suspend fun load() {
         isLoading.value = true
+        val from = currentGeneration()
         try {
-            _items.value = pages { limit, offset -> api.photos(limit, offset) }
-            writeCache()
+            if (!publish(from, pages { limit, offset -> api.photos(limit, offset) }, save = true)) return
             unreachable.value = false
             error.value = null
         } catch (e: ApiException.Network) {
@@ -175,9 +199,13 @@ class PhotoLibrary(private val api: PhotosApi, private val scope: CoroutineScope
     private fun changed() = revision.update { it + 1 }
 
     fun reset() {
-        _items.value = emptyList(); archived.value = emptyList(); trash.value = emptyList()
+        synchronized(listing) {
+            generation++
+            _items.value = emptyList()
+            cacheFile.delete()
+        }
+        archived.value = emptyList(); trash.value = emptyList()
         error.value = null; unreachable.value = false
-        cacheFile.delete()
         changed()
     }
 

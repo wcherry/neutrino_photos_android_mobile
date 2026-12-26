@@ -14,7 +14,8 @@ its own.
   - the library with its offline listing, downloads through the shared decrypt, and the caches
 - `tv/` is Neutrino Photos for Android TV, a separate view-only app (`com.neutrino.photos.tv`) set up
   by scanning its code with a phone. Design: `neutrino/agent_docs/photos-tv.md`. Build with
-  `./gradlew :tv:assembleDebug`.
+  `./gradlew :tv:assembleSideload`: release code under the debug key, because a debug build is far
+  too slow on a TV.
 - `app/` is the Android app (Jetpack Compose). It holds what only Android can do: the picker and
   MediaStore, EXIF, thumbnails and previews, HEIC → JPEG, video frames, playback, and the
   WorkManager backup.
