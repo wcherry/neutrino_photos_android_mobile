@@ -12,6 +12,9 @@ its own.
   - the import pipeline: upload, register, metadata, preview rendition
   - the Google Motion Photo reader and the timeline grouping
   - the library with its offline listing, downloads through the shared decrypt, and the caches
+- `tv/` is Neutrino Photos for Android TV, a separate view-only app (`com.neutrino.photos.tv`) set up
+  by scanning its code with a phone. Design: `neutrino/agent_docs/photos-tv.md`. Build with
+  `./gradlew :tv:assembleDebug`.
 - `app/` is the Android app (Jetpack Compose). It holds what only Android can do: the picker and
   MediaStore, EXIF, thumbnails and previews, HEIC → JPEG, video frames, playback, and the
   WorkManager backup.

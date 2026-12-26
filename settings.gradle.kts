@@ -18,7 +18,7 @@ plugins {
 }
 
 rootProject.name = "NeutrinoPhotos"
-include(":core", ":app")
+include(":core", ":app", ":tv")
 
 // The code every Neutrino Android app shares — E2EE, keyring, sign-in, and the key screens —
 // consumed by local path, so this repository must sit beside neutrino_shared_android (root
