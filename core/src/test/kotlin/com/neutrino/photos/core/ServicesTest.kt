@@ -260,7 +260,12 @@ class ServicesTest {
 
         val other = MediaContentService(api, { keys.load(fake.userId) }, File(tmp, "other"))
         assertArrayEquals(byteArrayOf(9, 8, 7), other.thumbnail(item)!!.readBytes())
+        val timings = mutableListOf<MediaContentService.Timing>()
+        other.onDownloaded = { timings += it }
         assertArrayEquals(original, other.original(item).readBytes())
+        // The ciphertext's length, once: a cached file is not a download.
+        other.original(item)
+        assertEquals(listOf(44L + original.size + 17), timings.map { it.bytes })
         other.refreshPreviewIndex()
         assertEquals(1, other.previews.size)
         val third = MediaContentService(api, { keys.load(fake.userId) }, File(tmp, "third"))

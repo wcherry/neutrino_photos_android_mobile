@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 class TvSetup(private val account: NeutrinoAccount<PhotosApi>, private val scope: CoroutineScope) {
 
     sealed interface State {
+        /** Before the first look at the network: saying there is none would be a guess. */
+        data object Starting : State
         data object NoNetwork : State
         /** The JSON the QR code carries. */
         data class Showing(val code: String) : State
@@ -27,7 +29,7 @@ class TvSetup(private val account: NeutrinoAccount<PhotosApi>, private val scope
         data class Failed(val message: String) : State
     }
 
-    private val _state = MutableStateFlow<State>(State.NoNetwork)
+    private val _state = MutableStateFlow<State>(State.Starting)
     val state: StateFlow<State> = _state
 
     private var listener: TvPairingListener? = null
@@ -86,7 +88,7 @@ class TvSetup(private val account: NeutrinoAccount<PhotosApi>, private val scope
                 account.setServerUrl(pending.serverUrl)
                 account.keyringChanged()
                 account.onSignedIn()
-                State.NoNetwork
+                State.Starting
             }
         }
     }
@@ -96,7 +98,7 @@ class TvSetup(private val account: NeutrinoAccount<PhotosApi>, private val scope
         _state.value = State.SigningIn
         scope.launch {
             pending.cancel()
-            _state.value = State.NoNetwork
+            _state.value = State.Starting
             show()
         }
     }
