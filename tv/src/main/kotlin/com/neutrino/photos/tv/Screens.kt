@@ -72,6 +72,7 @@ fun SetupScreen(graph: TvGraph, keepAwake: (Boolean) -> Unit) {
     }
     when (val state = graph.setup.state.collectAsState().value) {
         is TvSetup.State.Showing -> CodeScreen(state.code) { password = true }
+        TvSetup.State.Starting -> Message("Getting ready…", null, busy = true)
         TvSetup.State.NoNetwork -> Message("Connect this TV to your Wi-Fi", "Setup needs this TV and your phone on the same network.")
         TvSetup.State.SigningIn -> Message("Setting up…", null, busy = true)
         is TvSetup.State.Confirm -> ConfirmScreen(state.pending, onConfirm = { graph.setup.confirm(state.pending) }, onCancel = { graph.setup.cancel(state.pending) })
@@ -127,22 +128,26 @@ fun ReadyScreen(graph: TvGraph) {
     var photo by remember { mutableStateOf<Bitmap?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf(false) }
+    var indexed by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf(false) }
     val newest = remember(items) { items.filter { it.kind == MediaItem.Kind.PHOTO }.maxByOrNull { it.timelineDate } }
 
     LaunchedEffect(Unit) {
-        graph.library.load()
+        launch { graph.library.load() }
         graph.content.refreshPreviewIndex()
+        indexed = true
     }
-    LaunchedEffect(newest?.fileId) {
+    LaunchedEffect(newest?.fileId, indexed) {
         val item = newest ?: return@LaunchedEffect
+        // Until the previews are known, `viewable` would fetch the whole original.
+        if (!indexed && graph.content.cachedPreview(item) == null && graph.content.cachedOriginal(item) == null) return@LaunchedEffect
         try {
             photo = withContext(Dispatchers.IO) {
                 val start = SystemClock.elapsedRealtime()
                 val file = graph.content.viewable(item)
                 val opened = SystemClock.elapsedRealtime()
                 decode(file).also {
-                    Log.i("NeutrinoTV", "opened ${file.length() / 1024} KB in ${opened - start} ms, decoded in ${SystemClock.elapsedRealtime() - opened} ms")
+                    Log.i(TvGraph.LOG_TAG, "opened ${file.length() / 1024} KB in ${opened - start} ms, decoded in ${SystemClock.elapsedRealtime() - opened} ms")
                 }
             }
             failure = null

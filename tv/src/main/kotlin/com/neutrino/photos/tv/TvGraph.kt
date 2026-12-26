@@ -2,6 +2,7 @@ package com.neutrino.photos.tv
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import com.neutrino.photos.core.api.PhotosApi
 import com.neutrino.photos.core.service.MediaContentService
 import com.neutrino.photos.core.service.PhotoLibrary
@@ -24,6 +25,7 @@ class TvGraph(context: Context) {
     private val prefs = account.settings.prefs
 
     init {
+        content.onDownloaded = { Log.i(LOG_TAG, "${it.bytes / 1024} KB: network ${it.waitMillis} ms, decrypt ${it.openMillis} ms") }
         account.onSignOut(::wipe)
         // A wipe the process did not live to finish.
         if (!account.auth.isSignedIn && prefs.contains(KEY_USER)) wipe()
@@ -56,10 +58,11 @@ class TvGraph(context: Context) {
         account.signOut()
     }
 
-    private companion object {
-        const val CACHE_BYTES = 500L * 1024 * 1024
+    companion object {
+        const val LOG_TAG = "NeutrinoTV"
+        private const val CACHE_BYTES = 500L * 1024 * 1024
         /** Whose keyring is on this TV: at sign-out the session that would say is already gone. */
-        const val KEY_USER = "nphototv.user"
+        private const val KEY_USER = "nphototv.user"
     }
 }
 

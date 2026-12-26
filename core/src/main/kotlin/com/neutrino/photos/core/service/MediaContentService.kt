@@ -19,6 +19,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
+import java.io.FilterInputStream
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Logger
@@ -58,6 +60,15 @@ class MediaContentService(
     /** Original Drive file id → its preview rendition's file id. Persisted; refreshed from Drive. */
     @Volatile var previews: Map<String, String> = readIndex()
         private set
+
+    /**
+     * One file fetched and opened: [waitMillis] blocked on the network, [openMillis] decrypting and
+     * writing. Bytes that arrive while a chunk decrypts cost no wait, so only [openMillis] is a rate.
+     */
+    data class Timing(val bytes: Long, val waitMillis: Long, val openMillis: Long)
+
+    /** Told about each download, on a background thread. */
+    @Volatile var onDownloaded: ((Timing) -> Unit)? = null
 
     private fun lock(key: String) = locks.getOrPut(key) { Mutex() }
 
@@ -148,11 +159,15 @@ class MediaContentService(
         }
         destination.parentFile?.mkdirs()
         val partial = File(destination.parentFile, ".${destination.name}.part")
+        val started = System.nanoTime()
+        var waited = 0L
+        var received = 0L
         try {
             api.openBlob(fileId).use { response ->
                 val body = response.body ?: throw ApiException.Decode("empty body")
                 val total = body.contentLength()
-                body.byteStream().use { input ->
+                waited = System.nanoTime() - started
+                TimedInput(body.byteStream()) { nanos, n -> waited += nanos; received += n }.use { input ->
                     partial.outputStream().buffered().use { out ->
                         // No key ref: a picture uploaded before E2EE, which the web serves as it stands too.
                         if (dek == null) input.copyTo(out)
@@ -161,6 +176,7 @@ class MediaContentService(
                 }
             }
             if (!partial.renameTo(destination)) throw java.io.IOException("Could not save ${destination.name}")
+            onDownloaded?.invoke(Timing(received, waited / 1_000_000, (System.nanoTime() - started - waited) / 1_000_000))
             destination
         } finally {
             dek?.fill(0)
@@ -260,6 +276,17 @@ class MediaContentService(
         partial.writeBytes(bytes)
         partial.renameTo(file)
         return file
+    }
+
+    /** Reports how long each read blocked and what it returned. */
+    private class TimedInput(input: InputStream, private val onRead: (nanos: Long, bytes: Int) -> Unit) : FilterInputStream(input) {
+        override fun read(): Int = timed({ super.read() }) { if (it < 0) 0 else 1 }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = timed({ super.read(b, off, len) }) { maxOf(it, 0) }
+
+        private inline fun timed(read: () -> Int, bytes: (Int) -> Int): Int {
+            val start = System.nanoTime()
+            return read().also { onRead(System.nanoTime() - start, bytes(it)) }
+        }
     }
 
     companion object {
