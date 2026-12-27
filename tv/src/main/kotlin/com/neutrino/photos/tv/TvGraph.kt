@@ -14,6 +14,7 @@ import com.neutrino.photos.core.model.MediaItem
 import com.neutrino.photos.core.service.AlbumService
 import com.neutrino.photos.core.service.MediaContentService
 import com.neutrino.photos.core.service.PhotoLibrary
+import com.neutrino.photos.core.service.Video
 import com.neutrino.shared.android.NeutrinoAccount
 import com.neutrino.shared.core.api.ApiException
 import com.neutrino.shared.core.api.NeutrinoApps
@@ -99,6 +100,13 @@ class TvGraph(context: Context) {
     suspend fun viewable(item: MediaItem): File {
         if (item.fileId !in content.previews && content.cachedOriginal(item) == null) previewIndex?.join()
         return content.viewable(item)
+    }
+
+    /** What OK plays for [item]: the video itself, or what a Live or Motion Photo recorded around it. */
+    suspend fun playable(item: MediaItem, progress: (Float) -> Unit): Video {
+        if (item.kind == MediaItem.Kind.VIDEO) return content.video(item, progress)
+        val clip = withContext(Dispatchers.Default) { Timeline.clipOf(item, library.items.value) }
+        return if (clip != null) content.video(clip, progress) else Video.Stored(content.motionClip(item, null))
     }
 
     /** The photos of [source], newest first; null while the library is still loading. */

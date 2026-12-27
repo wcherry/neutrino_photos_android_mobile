@@ -5,10 +5,12 @@ import com.neutrino.photos.core.media.Rendition
 import com.neutrino.photos.core.model.MediaItem
 import com.neutrino.shared.core.api.ApiException
 import com.neutrino.shared.core.crypto.FileCrypto
+import com.neutrino.shared.core.crypto.SecretStream
 import com.neutrino.shared.core.keys.KeyException
 import com.neutrino.shared.core.keys.Keyring
 import com.neutrino.shared.core.keys.openDek
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -30,6 +32,7 @@ sealed class MediaException(message: String) : Exception(message) {
         "This photo needs encryption key version $version, which this device does not have. On a device that holds your key, " +
             "open Settings › Encryption and back up your older keys, then reopen this app.")
     class DecryptionFailed : MediaException("This photo could not be decrypted — your key may not match this account, or the file is damaged.")
+    class NoRoom : MediaException("There isn’t enough free space on this device to open this video.")
     class NoMotion : MediaException("This photo has no motion to play.")
 }
 
@@ -101,7 +104,35 @@ class MediaContentService(
 
     /** The decrypted original, downloaded once. */
     suspend fun original(item: MediaItem): File = lock("o:${item.fileId}").withLock {
-        cachedOriginal(item) ?: download(item.fileId, File(media, originalName(item))).also { trim() }
+        cachedOriginal(item) ?: download(item.fileId, File(media, originalName(item))).also { trim(keep = it) }
+    }
+
+    /**
+     * A video to play. One in the seekable format is streamed; any older one is downloaded whole
+     * first, telling [progress] how far it is (0 to 1), and dropped if the caller stops waiting.
+     */
+    suspend fun video(item: MediaItem, progress: (Float) -> Unit = {}): Video {
+        cachedOriginal(item)?.let { return Video.Stored(it) }
+        stream(item.fileId)?.let { return Video.Streamed(it) }
+        return lock("o:${item.fileId}").withLock {
+            Video.Stored(cachedOriginal(item) ?: download(item.fileId, File(media, originalName(item)), progress).also { trim(keep = it) })
+        }
+    }
+
+    private suspend fun stream(fileId: String): VideoStream? = withContext(Dispatchers.IO) {
+        val dek = openKey(fileId) ?: return@withContext null
+        var stream: VideoStream? = null
+        try {
+            api.openBlobRange(fileId, 0, SecretStream.SeekableBlob.HEADER_BYTES - 1L).use { response ->
+                val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                if (response.code == 206 && total != null) {
+                    SecretStream.SeekableBlob.of(response.body!!.bytes(), total, dek)?.let { stream = VideoStream(api, fileId, it, dek, onDownloaded) }
+                }
+            }
+            stream
+        } finally {
+            if (stream == null) dek.fill(0)
+        }
     }
 
     /**
@@ -118,7 +149,7 @@ class MediaContentService(
                 log.warning("preview ${item.fileId} failed (${it.message}); opening the original")
                 null
             }
-        }?.also { trim() } ?: original(item)
+        }?.also { trim(keep = it) } ?: original(item)
     }
 
     fun keepPreview(fileId: String, jpeg: ByteArray) { runCatching { store(File(media, "$fileId-preview.jpg"), jpeg) } }
@@ -153,16 +184,20 @@ class MediaContentService(
         }
     }
 
-    private suspend fun download(fileId: String, destination: File): File = withContext(Dispatchers.IO) {
-        val ref = api.fileKey(fileId)
-        val dek = ref?.let {
-            val ring = keyring() ?: throw KeyException.NoEncryptionKey()
-            val named = it.keyVersion ?: 1
-            val (dek, openedWith) = ring.openDek(it.encryptedFileKey, named)
-                ?: throw if (ring.entry(named) == null) MediaException.MissingKeyVersion(named) else MediaException.DecryptionFailed()
-            if (openedWith != named) runCatching { api.setFileKey(fileId, it.encryptedFileKey, openedWith) }
-            dek
-        }
+    /** The file's own key, or null for a file uploaded before encryption. */
+    private suspend fun openKey(fileId: String): ByteArray? {
+        val ref = api.fileKey(fileId) ?: return null
+        val ring = keyring() ?: throw KeyException.NoEncryptionKey()
+        val named = ref.keyVersion ?: 1
+        val (dek, openedWith) = ring.openDek(ref.encryptedFileKey, named)
+            ?: throw if (ring.entry(named) == null) MediaException.MissingKeyVersion(named) else MediaException.DecryptionFailed()
+        if (openedWith != named) runCatching { api.setFileKey(fileId, ref.encryptedFileKey, openedWith) }
+        return dek
+    }
+
+    /** With [progress] the caller is waiting on this one file, so it stops when they do; otherwise it is finished and kept. */
+    private suspend fun download(fileId: String, destination: File, progress: ((Float) -> Unit)? = null): File = withContext(Dispatchers.IO) {
+        val dek = openKey(fileId)
         destination.parentFile?.mkdirs()
         val partial = File(destination.parentFile, ".${destination.name}.part")
         val started = System.nanoTime()
@@ -172,8 +207,16 @@ class MediaContentService(
             api.openBlob(fileId).use { response ->
                 val body = response.body ?: throw ApiException.Decode("empty body")
                 val total = body.contentLength()
+                if (progress != null && total > destination.parentFile!!.usableSpace - SPARE_BYTES) throw MediaException.NoRoom()
                 waited = System.nanoTime() - started
-                TimedInput(body.byteStream()) { nanos, n -> waited += nanos; received += n }.use { input ->
+                TimedInput(body.byteStream()) { nanos, n ->
+                    waited += nanos
+                    received += n
+                    if (progress != null) {
+                        ensureActive()
+                        if (total > 0) progress(received.toFloat() / total)
+                    }
+                }.use { input ->
                     partial.outputStream().buffered().use { out ->
                         // No key ref: a picture uploaded before E2EE, which the web serves as it stands too.
                         if (dek == null) input.copyTo(out)
@@ -242,13 +285,17 @@ class MediaContentService(
 
     // ── Housekeeping ────────────────────────────────────────────────────────────────────────────
 
-    /** Drops the least recently used media past [capacityBytes]. Thumbnails are never evicted here. */
-    fun trim() {
+    /**
+     * Drops the least recently used media past [capacityBytes], sparing [keep], which is about to be
+     * opened. A file that takes a quarter of the room by itself goes before the many small ones it
+     * would push out. Thumbnails are never evicted here.
+     */
+    fun trim(keep: File? = null) {
         val files = media.listFiles()?.filter { it.isFile && !it.name.startsWith(".") } ?: return
         var total = files.sumOf { it.length() }
         if (total <= capacityBytes) return
-        for (f in files.sortedBy { it.lastModified() }) {
-            if (total <= capacityBytes) break
+        for (f in files.filter { it != keep }.map { Triple(it, it.length() < capacityBytes / 4, it.lastModified()) }.sortedWith(compareBy({ it.second }, { it.third })).map { it.first }) {
+            if (total - (keep?.length() ?: 0) <= capacityBytes) break
             total -= f.length()
             f.delete()
         }
@@ -308,6 +355,8 @@ class MediaContentService(
     companion object {
         private const val PAGE = 200
         private const val MAX_PAGES = 50
+        /** Left free when a video is downloaded whole. */
+        private const val SPARE_BYTES = 200L * 1024 * 1024
 
         fun extension(fileName: String, mimeType: String): String =
             fileName.substringAfterLast('.', "").lowercase().takeIf { it.isNotEmpty() && it.length <= 5 }
