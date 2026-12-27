@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.Icon
@@ -81,6 +82,8 @@ fun LibraryScreen(graph: TvGraph) {
     val error by graph.library.error.collectAsState()
     val unreachable by graph.library.unreachable.collectAsState()
     var settings by remember { mutableStateOf(false) }
+    var setup by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
     /** The photos as they were when one was opened, so a refresh doesn't move them under the viewer. */
     var viewing by remember { mutableStateOf<Pair<List<MediaItem>, Int>?>(null) }
     /** The photo the grid's focus returns to. */
@@ -94,6 +97,8 @@ fun LibraryScreen(graph: TvGraph) {
     val open = viewing
     val shown = timeline
     when {
+        playing -> SlideshowScreen(graph) { playing = false }
+        setup -> SlideshowSetupScreen(graph, onStart = { playing = true }, onBack = { setup = false })
         settings -> SettingsScreen(graph) { settings = false }
         open != null -> ViewerScreen(graph, open.first, open.second) { index -> focused = open.first[index].id; viewing = null }
         shown == null && (error != null || unreachable) -> Message("Couldn’t load your library", if (unreachable) "The server can’t be reached. Check this TV’s connection." else error) {
@@ -105,13 +110,13 @@ fun LibraryScreen(graph: TvGraph) {
         shown == null -> Message("Loading your library…", "The first time can take a minute.", busy = true)
         shown.photos.isEmpty() -> Message("No photos yet", "Photos you add on your phone or the web will show here.") { FocusedButton("Settings") { settings = true } }
         else -> Grid(graph, shown, focused, if (unreachable) "Offline" else null, onFocused = { focused = it },
-            onOpen = { index -> viewing = shown.photos to index }, onSettings = { settings = true })
+            onOpen = { index -> viewing = shown.photos to index }, onSlideshow = { setup = true }, onSettings = { settings = true })
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Grid(graph: TvGraph, timeline: FlatTimeline, focusedId: String?, notice: String?, onFocused: (String) -> Unit, onOpen: (Int) -> Unit, onSettings: () -> Unit) {
+private fun Grid(graph: TvGraph, timeline: FlatTimeline, focusedId: String?, notice: String?, onFocused: (String) -> Unit, onOpen: (Int) -> Unit, onSlideshow: () -> Unit, onSettings: () -> Unit) {
     // Where to start, and where a month chosen on the left leads: one photo at a time is the target.
     val start = remember { timeline.photos.indexOfFirst { it.id == focusedId }.coerceAtLeast(0) }
     var target by remember { mutableIntStateOf(start) }
@@ -132,7 +137,7 @@ private fun Grid(graph: TvGraph, timeline: FlatTimeline, focusedId: String?, not
     }
 
     Row(Modifier.fillMaxSize()) {
-        Rail(timeline, current, notice, rail, onSettings) { section ->
+        Rail(timeline, current, notice, rail, onSlideshow, onSettings) { section ->
             target = timeline.sections[section].photo
             jumps++
         }
@@ -186,14 +191,15 @@ private fun above(timeline: FlatTimeline, index: Int): Int {
     return if (row == 0) section.cell else section.cell + 1 + (row - 1) * COLUMNS
 }
 
-/** Settings, then every month: OK on one takes the grid there. */
+/** Slideshow and Settings, then every month: OK on one takes the grid there. */
 @Composable
-private fun Rail(timeline: FlatTimeline, current: Int, notice: String?, request: FocusRequester, onSettings: () -> Unit, onMonth: (Int) -> Unit) {
+private fun Rail(timeline: FlatTimeline, current: Int, notice: String?, request: FocusRequester, onSlideshow: () -> Unit, onSettings: () -> Unit, onMonth: (Int) -> Unit) {
     val list = rememberLazyListState(maxOf(0, current - 4))
     var inside by remember { mutableStateOf(false) }
     // Follows the grid, but holds still while someone is choosing.
     LaunchedEffect(current) { if (!inside) list.scrollToItem(maxOf(0, current - 4)) }
     Column(Modifier.width(216.dp).fillMaxHeight().padding(start = 40.dp, top = 27.dp).onFocusChanged { inside = it.hasFocus }) {
+        RailItem("Slideshow", icon = Icons.Filled.Slideshow, onClick = onSlideshow)
         RailItem("Settings", icon = Icons.Filled.Settings, onClick = onSettings)
         notice?.let { Text(it, Modifier.padding(start = 12.dp, top = 4.dp), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         LazyColumn(Modifier.weight(1f).padding(top = 12.dp), list, contentPadding = PaddingValues(bottom = 27.dp)) {

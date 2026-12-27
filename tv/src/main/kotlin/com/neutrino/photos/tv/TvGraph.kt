@@ -4,14 +4,18 @@ import android.app.Application
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.ui.graphics.ImageBitmap
 import com.neutrino.photos.core.api.PhotosApi
 import com.neutrino.photos.core.media.FlatTimeline
 import com.neutrino.photos.core.media.Grouping
+import com.neutrino.photos.core.media.SlideOrder
 import com.neutrino.photos.core.media.Timeline
 import com.neutrino.photos.core.model.MediaItem
+import com.neutrino.photos.core.service.AlbumService
 import com.neutrino.photos.core.service.MediaContentService
 import com.neutrino.photos.core.service.PhotoLibrary
 import com.neutrino.shared.android.NeutrinoAccount
+import com.neutrino.shared.core.api.ApiException
 import com.neutrino.shared.core.api.NeutrinoApps
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +23,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 /** Every long-lived object, built once per process. Main-thread confined. */
@@ -29,6 +36,11 @@ class TvGraph(context: Context) {
     val content = MediaContentService(account.api, { account.keys.keyring() }, File(context.cacheDir, "photos"), CACHE_BYTES)
     val library = PhotoLibrary(account.api, scope, File(context.noBackupFilesDir, "photos/library.json"), readCacheNow = false)
     val images = TvImages(content)
+    val albums = AlbumService(account.api, scope)
+    val slideshow = SlideshowStore(account.settings.prefs)
+    /** The ids last seen in the slideshow's album, to play it offline. */
+    private val albumFile = File(context.noBackupFilesDir, "photos/slideshow-album.txt")
+    private var order: Triple<List<MediaItem>, Boolean, SlideOrder>? = null
 
     /** The library as the grid draws it; null until the TV has looked. */
     private val _timeline = MutableStateFlow<FlatTimeline?>(null)
@@ -89,6 +101,57 @@ class TvGraph(context: Context) {
         return content.viewable(item)
     }
 
+    /** The photos of [source], newest first; null while the library is still loading. */
+    suspend fun slides(source: SlideshowOptions.Source): List<MediaItem>? {
+        val photos = when (source) {
+            SlideshowOptions.Source.Everything -> timeline.value?.photos ?: return null
+            SlideshowOptions.Source.Favorites -> timeline.value?.photos?.filter { it.isStarred } ?: return null
+            is SlideshowOptions.Source.Album -> albumPhotos(source.id) ?: return null
+        }
+        return photos.filter { it.kind == MediaItem.Kind.PHOTO }
+    }
+
+    /**
+     * An album from the server, or by the ids last seen in it when the server can't be reached or is
+     * slow to answer. The request runs on past that, so the ids are right the next time.
+     */
+    private suspend fun albumPhotos(id: String): List<MediaItem>? {
+        val asked = scope.async {
+            runCatching {
+                albums.items(id).filter { it.deletedAt == null }.also { items ->
+                    withContext(Dispatchers.IO) { runCatching { albumFile.parentFile?.mkdirs(); albumFile.writeText((listOf(id) + items.map { it.id }).joinToString("\n")) } }
+                }
+            }
+        }
+        val answer = withTimeoutOrNull(ALBUM_MILLIS) { asked.await() }
+        if (answer == null || answer.exceptionOrNull() is ApiException.Network) {
+            val saved = withContext(Dispatchers.IO) { runCatching { albumFile.readLines() }.getOrDefault(emptyList()) }
+            if (saved.firstOrNull() == id) {
+                val ids = saved.drop(1).toSet()
+                return timeline.value?.photos?.filter { it.id in ids }
+            }
+        }
+        return asked.await().getOrThrow()
+    }
+
+    /**
+     * A photo for the slideshow, or null when it doesn't come in time. The load is the graph's, not
+     * the caller's: a request stuck on a dead connection can't be interrupted, only left behind.
+     */
+    suspend fun slide(item: MediaItem): ImageBitmap? {
+        val load = scope.async { runCatching { images.loadPhoto(item, ::viewable) } }
+        return withTimeoutOrNull(SLIDE_MILLIS) { load.await() }?.getOrElse {
+            Log.i(LOG_TAG, "slide skipped: ${it.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** Kept across a pause, so resuming goes on from the same place in the same shuffle. */
+    fun slideOrder(photos: List<MediaItem>, options: SlideshowOptions): SlideOrder {
+        order?.let { (of, shuffle, kept) -> if (of === photos && shuffle == options.shuffle) return kept }
+        return SlideOrder(photos.size, options.shuffle).also { order = Triple(photos, options.shuffle, it) }
+    }
+
     /**
      * Forgets the account: keyring, photos and listing. The phone apps keep the keyring on sign-out,
      * so signing back in needs no recovery kit. A TV must not, because ending its session from another
@@ -102,6 +165,10 @@ class TvGraph(context: Context) {
         library.reset()
         content.clear()
         images.clear()
+        albums.reset()
+        slideshow.clear()
+        order = null
+        albumFile.delete()
         _timeline.value = null
         prefs.edit().remove(KEY_USER).commit()
         account.keyringChanged()
@@ -118,6 +185,8 @@ class TvGraph(context: Context) {
         private const val CACHE_BYTES = 300L * 1024 * 1024
         private const val THUMBNAIL_BYTES = 200L * 1024 * 1024
         private const val REFRESH_MILLIS = 10 * 60 * 1000L
+        private const val ALBUM_MILLIS = 5_000L
+        private const val SLIDE_MILLIS = 15_000L
         /** Whose keyring is on this TV: at sign-out the session that would say is already gone. */
         private const val KEY_USER = "nphototv.user"
     }

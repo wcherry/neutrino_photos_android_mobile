@@ -93,6 +93,12 @@ class MediaContentService(
     fun cachedOriginal(item: MediaItem): File? = File(media, originalName(item)).takeIf { it.exists() }?.also { it.setLastModified(System.currentTimeMillis()) }
     fun cachedPreview(item: MediaItem): File? = File(media, "${item.fileId}-preview.jpg").takeIf { it.exists() }?.also { it.setLastModified(System.currentTimeMillis()) }
 
+    /** Which of [items], by index, can be opened from this device alone. */
+    fun kept(items: List<MediaItem>): List<Int> {
+        val names = media.list()?.toHashSet() ?: return emptyList()
+        return items.indices.filter { i -> "${items[i].fileId}-preview.jpg" in names || originalName(items[i]) in names }
+    }
+
     /** The decrypted original, downloaded once. */
     suspend fun original(item: MediaItem): File = lock("o:${item.fileId}").withLock {
         cachedOriginal(item) ?: download(item.fileId, File(media, originalName(item))).also { trim() }

@@ -269,6 +269,7 @@ class ServicesTest {
         // The ciphertext's length, once: a cached file is not a download.
         other.original(item)
         assertEquals(listOf(44L + original.size + 17), timings.map { it.bytes })
+        assertEquals(listOf(1), other.kept(listOf(item.copy(fileId = "elsewhere"), item)))
         other.refreshPreviewIndex()
         assertEquals(1, other.previews.size)
         val third = MediaContentService(api, { keys.load(fake.userId) }, File(tmp, "third"))

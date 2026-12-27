@@ -16,6 +16,8 @@ its own.
   by scanning its code with a phone. Design: `neutrino/agent_docs/photos-tv.md`. Build with
   `./gradlew :tv:assembleSideload`: release code under the debug key, because a debug build is far
   too slow on a TV.
+  Its slideshow is also a screensaver. TVs with no screen for choosing one (TCL's, for example) take
+  `adb shell settings put secure screensaver_components com.neutrino.photos.tv/.PhotoDream`.
 - `app/` is the Android app (Jetpack Compose). It holds what only Android can do: the picker and
   MediaStore, EXIF, thumbnails and previews, HEIC → JPEG, video frames, playback, and the
   WorkManager backup.

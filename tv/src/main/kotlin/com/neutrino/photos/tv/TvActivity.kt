@@ -37,17 +37,22 @@ val TvBrand = NeutrinoBrand(
     ),
 )
 
+@Composable
+fun TvTheme(content: @Composable () -> Unit) {
+    // Always dark: it is lit by the room, not held in the hand.
+    NeutrinoTheme(TvBrand, neutrinoColorScheme(TvBrand, dark = true)) {
+        // The TV buttons read their own theme, whose default is a light one: focus would be the dark button.
+        androidx.tv.material3.MaterialTheme(colorScheme = androidx.tv.material3.darkColorScheme(), content = content)
+    }
+}
+
 /** The one activity. A `FragmentActivity` because the shared sign-in screens expect one. */
 class TvActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             CompositionLocalProvider(LocalNeutrinoAccount provides graph.account) {
-                // Always dark: it is lit by the room, not held in the hand.
-                NeutrinoTheme(TvBrand, neutrinoColorScheme(TvBrand, dark = true)) {
-                    // The TV buttons read their own theme, whose default is a light one: focus would be the dark button.
-                    androidx.tv.material3.MaterialTheme(colorScheme = androidx.tv.material3.darkColorScheme()) { Root(::keepAwake) }
-                }
+                TvTheme { Root(::keepAwake) }
             }
         }
     }
