@@ -3,6 +3,7 @@ package com.neutrino.photos.core.api
 import com.neutrino.photos.core.model.AlbumDto
 import com.neutrino.photos.core.model.AlbumListDto
 import com.neutrino.photos.core.model.DeviceSession
+import com.neutrino.photos.core.model.DriveImagesDto
 import com.neutrino.photos.core.model.PhotoDto
 import com.neutrino.photos.core.model.PhotoListDto
 import com.neutrino.shared.core.api.ApiException
@@ -31,13 +32,21 @@ import java.time.format.DateTimeFormatter
  */
 class PhotosApi(http: OkHttpClient, auth: AuthClient) : NeutrinoApi(http, auth) {
 
-    /** One page of the library, newest capture first. `archived` lists the archive instead. */
+    /** One page of the library, newest capture first. `archived` lists the archive along with it. */
     suspend fun photos(limit: Int, offset: Int, archived: Boolean = false): PhotoListDto {
         val u = url("/photos").newBuilder()
             .addQueryParameter("limit", limit.toString()).addQueryParameter("offset", offset.toString())
             .addQueryParameter("orderBy", "captureDate")
             .apply { if (archived) addQueryParameter("archivedOnly", "true") }.build()
         return json(PhotoListDto.serializer(), get(u))
+    }
+
+    /** One page of every image in Drive, wherever it is filed and whether or not it has a photo record. */
+    suspend fun driveImages(limit: Int, offset: Int): DriveImagesDto {
+        val u = url("/drive/files").newBuilder().addQueryParameter("type", "photo")
+            .addQueryParameter("orderBy", "createdAt").addQueryParameter("direction", "desc")
+            .addQueryParameter("limit", limit.toString()).addQueryParameter("offset", offset.toString()).build()
+        return json(DriveImagesDto.serializer(), get(u))
     }
 
     suspend fun trash(): PhotoListDto = json(PhotoListDto.serializer(), get("/photos/trash"))

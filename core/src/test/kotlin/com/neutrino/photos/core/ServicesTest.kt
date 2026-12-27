@@ -77,6 +77,7 @@ class ServicesTest {
 
     // ── The fake Photos service ────────────────────────────────────────────────────────────────
     private val records = LinkedHashMap<String, JsonObject>()
+    private var driveListing = true
     private val albums = LinkedHashMap<String, Pair<String, MutableList<String>>>()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -89,11 +90,22 @@ class ServicesTest {
             return MockResponse().setResponseCode(200).setBody(Buffer().write(B64.decode(t)!!))
         }
         when {
+            path == "/api/v1/drive/files" && r.method == "GET" -> {
+                if (!driveListing) return fake.status(500)
+                val images = fake.files.values.filter { it.mimeType.startsWith("image/") }
+                val limit = minOf(2, r.requestUrl!!.queryParameter("limit")!!.toInt())
+                return fake.ok(buildJsonObject {
+                    put("total", images.size)
+                    put("files", buildJsonArray { images.drop(r.requestUrl!!.queryParameter("offset")!!.toInt()).take(limit).forEach { f ->
+                        add(buildJsonObject { put("id", f.id); put("name", f.name); put("mimeType", f.mimeType); put("sizeBytes", f.blob.size); put("createdAt", "2023-05-04T10:00:00") })
+                    } })
+                }.toString())
+            }
             path == "/api/v1/photos" && r.method == "GET" -> {
                 val archived = r.requestUrl!!.queryParameter("archivedOnly") == "true"
                 val limit = r.requestUrl!!.queryParameter("limit")!!.toInt()
                 val offset = r.requestUrl!!.queryParameter("offset")!!.toInt()
-                return list(records.values.filter { it["deletedAt"] is JsonNull && it.bool("isArchived") == archived }.drop(offset).take(limit))
+                return list(records.values.filter { it["deletedAt"] is JsonNull && (archived || !it.bool("isArchived")) }.drop(offset).take(limit))
             }
             path == "/api/v1/photos" && r.method == "POST" -> {
                 val fileId = body["fileId"]!!.jsonPrimitive.content
@@ -394,6 +406,39 @@ class ServicesTest {
         library.moveToTrash(listOf(a.id)).join()
         library.emptyTrash().join()
         assertNull(records[a.id])
+    }
+
+    @Test
+    fun imagesOnlyInDriveJoinTheLibraryOnce() = runBlocking {
+        suspend fun photo(i: Int) = (pipeline.import(prepared(Random.nextBytes(1000 + i), preview = Random.nextBytes(100))) as ImportPipeline.Outcome.Imported).item
+        val kept = photo(1)
+        val archived = photo(2)
+        val trashed = photo(3)
+        val uploader = Uploader(api, check, File(tmp, "up-d"))
+        val bytes = Random.nextBytes(500)
+        val plain = (1..3).map { uploader.upload(UploadSource.of(bytes, "drive$it.jpg", "image/jpeg"), null).id }
+        val tv = PhotoLibrary(api, scope, File(tmp, "tv.json"), readCacheNow = false, includeDrive = true)
+        api.update(archived.id, isArchived = true)
+        api.moveToTrash(trashed.id)
+
+        // No previews, no archived or trashed photo coming back as its file, and no photo twice.
+        tv.load()
+        assertNull(tv.error.value)
+        assertEquals(setOf(kept.fileId) + plain, tv.items.value.map { it.fileId }.toSet())
+        assertEquals(4, tv.items.value.size)
+        val image = tv.items.value.first { it.fileId == plain[0] }
+        assertTrue(image.isDriveOnly)
+        assertEquals("filed under Drive's date", Instant.parse("2023-05-04T10:00:00Z"), image.timelineDate)
+        assertArrayEquals(bytes, content.original(image).readBytes())
+
+        // Drive's listing failing costs nothing already on screen.
+        driveListing = false
+        tv.load()
+        assertEquals(4, tv.items.value.size)
+        // They survive a restart, and a library that didn't ask for them has none.
+        assertEquals(4, PhotoLibrary(api, scope, File(tmp, "tv.json")).items.value.size)
+        library.load()
+        assertEquals(listOf(kept.id), library.items.value.map { it.id })
     }
 
     @Test

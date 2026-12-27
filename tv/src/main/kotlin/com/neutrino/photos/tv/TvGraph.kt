@@ -35,7 +35,7 @@ class TvGraph(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val account = NeutrinoAccount(context, NeutrinoApps.photosTv, "NeutrinoPhotosTV-Android/${BuildConfig.VERSION_NAME}") { http, auth -> PhotosApi(http, auth) }
     val content = MediaContentService(account.api, { account.keys.keyring() }, File(context.cacheDir, "photos"), CACHE_BYTES)
-    val library = PhotoLibrary(account.api, scope, File(context.noBackupFilesDir, "photos/library.json"), readCacheNow = false)
+    val library = PhotoLibrary(account.api, scope, File(context.noBackupFilesDir, "photos/library.json"), readCacheNow = false, includeDrive = true)
     val images = TvImages(content)
     val albums = AlbumService(account.api, scope)
     val slideshow = SlideshowStore(account.settings.prefs)
@@ -91,7 +91,7 @@ class TvGraph(context: Context) {
             if (library.error.value == null && !library.unreachable.value) {
                 refreshedAt = SystemClock.elapsedRealtime()
                 if (library.items.value.isEmpty()) _timeline.value = FlatTimeline(emptyList())
-                Log.i(LOG_TAG, "library: ${library.items.value.size} items in ${refreshedAt - start} ms")
+                Log.i(LOG_TAG, "library: ${library.items.value.size} items, ${library.items.value.count { it.isDriveOnly }} only in Drive, in ${refreshedAt - start} ms")
             }
         }
     }

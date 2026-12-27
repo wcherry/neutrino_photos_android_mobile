@@ -1,14 +1,19 @@
 package com.neutrino.photos.core.service
 
 import com.neutrino.photos.core.api.PhotosApi
+import com.neutrino.photos.core.media.Rendition
 import com.neutrino.photos.core.model.Album
 import com.neutrino.photos.core.model.DeviceSession
 import com.neutrino.photos.core.model.MediaItem
 import com.neutrino.photos.core.model.PhotoDto
 import com.neutrino.photos.core.model.toDto
 import com.neutrino.shared.core.api.ApiException
+import com.neutrino.shared.core.api.FileDto
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +23,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.time.Instant
+import java.util.logging.Logger
 
 /**
  * The library as the app shows it: every live photo record (Live Photo clips included — the timeline
@@ -25,11 +31,16 @@ import java.time.Instant
  * the server refuses, so a tap never waits on the network. The listing is kept on disk, so the
  * timeline draws from the last answer before the server gives this one — and still draws offline.
  *
+ * With [includeDrive] it also holds the images in Drive that have no photo record, as the web and iPhone
+ * libraries do. They can be looked at but not starred, archived, trashed or put in an album: that
+ * needs a record, which nothing here registers.
+ *
  * A slow device passes [readCacheNow] false and calls [restore] and [load] off the main thread: tens
  * of thousands of records take seconds to parse on a TV.
  */
-class PhotoLibrary(private val api: PhotosApi, private val scope: CoroutineScope, private val cacheFile: File, readCacheNow: Boolean = true) {
+class PhotoLibrary(private val api: PhotosApi, private val scope: CoroutineScope, private val cacheFile: File, readCacheNow: Boolean = true, private val includeDrive: Boolean = false) {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+    private val log = Logger.getLogger("PhotoLibrary")
 
     private val _items = MutableStateFlow(if (readCacheNow) readCache() else emptyList())
     val items: StateFlow<List<MediaItem>> = _items.asStateFlow()
@@ -67,7 +78,8 @@ class PhotoLibrary(private val api: PhotosApi, private val scope: CoroutineScope
         isLoading.value = true
         val from = currentGeneration()
         try {
-            if (!publish(from, pages { limit, offset -> api.photos(limit, offset) }, save = true)) return
+            val items = if (includeDrive) withDrive() else pages { limit, offset -> api.photos(limit, offset) }
+            if (!publish(from, items, save = true)) return
             unreachable.value = false
             error.value = null
         } catch (e: ApiException.Network) {
@@ -80,7 +92,45 @@ class PhotoLibrary(private val api: PhotosApi, private val scope: CoroutineScope
         }
     }
 
-    suspend fun loadArchive() = guarded { archived.value = pages { limit, offset -> api.photos(limit, offset, archived = true) } }
+    /**
+     * The library's records and the images no record accounts for. A file whose photo is archived or in
+     * the trash is still in Drive, so both are asked for: without them it would come back as a new photo.
+     * When Drive's half can't be had, the images already shown stay.
+     */
+    private suspend fun withDrive(): List<MediaItem> = coroutineScope {
+        val drive = async {
+            try {
+                driveImages() to api.trash().photos
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.warning("Drive images unavailable: ${e.javaClass.simpleName}")
+                null
+            }
+        }
+        // `archived` answers the archive along with everything else.
+        val records = pages { limit, offset -> api.photos(limit, offset, archived = true) }
+        val known = records.mapTo(HashSet()) { it.fileId }
+        val images = drive.await()?.let { (images, trash) ->
+            trash.mapTo(known) { it.fileId }
+            images.filter { Rendition.originalOf(it.name) == null }.map(MediaItem::ofDriveFile)
+        } ?: _items.value.filter { it.isDriveOnly }
+        records.filter { !it.isArchived } + images.filter { it.fileId !in known }
+    }
+
+    private suspend fun driveImages(): List<FileDto> {
+        val all = LinkedHashMap<String, FileDto>()
+        var offset = 0
+        while (offset <= MAX_ITEMS) {
+            val page = api.driveImages(PAGE, offset)
+            page.files.forEach { all[it.id] = it }
+            offset += page.files.size
+            if (page.files.isEmpty() || offset >= page.total) break
+        }
+        return all.values.toList()
+    }
+
+    suspend fun loadArchive() = guarded { archived.value = pages { limit, offset -> api.photos(limit, offset, archived = true) }.filter { it.isArchived } }
     suspend fun loadTrash() = guarded { trash.value = api.trash().photos.map(MediaItem::of).sortedByDescending { it.deletedAt } }
 
     private suspend fun pages(fetch: suspend (Int, Int) -> com.neutrino.photos.core.model.PhotoListDto): List<MediaItem> {
