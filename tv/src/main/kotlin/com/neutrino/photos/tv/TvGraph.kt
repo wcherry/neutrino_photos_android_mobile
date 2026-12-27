@@ -10,6 +10,7 @@ import com.neutrino.photos.core.media.FlatTimeline
 import com.neutrino.photos.core.media.Grouping
 import com.neutrino.photos.core.media.SlideOrder
 import com.neutrino.photos.core.media.Timeline
+import com.neutrino.photos.core.model.Album
 import com.neutrino.photos.core.model.MediaItem
 import com.neutrino.photos.core.service.AlbumService
 import com.neutrino.photos.core.service.MediaContentService
@@ -18,6 +19,7 @@ import com.neutrino.photos.core.service.Video
 import com.neutrino.shared.android.NeutrinoAccount
 import com.neutrino.shared.core.api.ApiException
 import com.neutrino.shared.core.api.NeutrinoApps
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +44,8 @@ class TvGraph(context: Context) {
     /** The ids last seen in the slideshow's album, to play it offline. */
     private val albumFile = File(context.noBackupFilesDir, "photos/slideshow-album.txt")
     private var order: Triple<List<MediaItem>, Boolean, SlideOrder>? = null
+
+    private val albumCovers = HashMap<String, Pair<Int, MediaItem>>()
 
     /** The library as the grid draws it; null until the TV has looked. */
     private val _timeline = MutableStateFlow<FlatTimeline?>(null)
@@ -82,6 +86,7 @@ class TvGraph(context: Context) {
     fun refresh(force: Boolean = false) {
         if (refreshing?.isActive == true) return
         if (!force && refreshedAt != 0L && SystemClock.elapsedRealtime() - refreshedAt < REFRESH_MILLIS) return
+        scope.launch { albums.load() }
         previewIndex = scope.launch(Dispatchers.Default) { content.refreshPreviewIndex() }
         refreshing = scope.launch(Dispatchers.Default) {
             val start = SystemClock.elapsedRealtime()
@@ -100,6 +105,34 @@ class TvGraph(context: Context) {
     suspend fun viewable(item: MediaItem): File {
         if (item.fileId !in content.previews && content.cachedOriginal(item) == null) previewIndex?.join()
         return content.viewable(item)
+    }
+
+    /** The album last opened: Back from one of its photos returns to it without asking again. */
+    private var opened: Pair<String, FlatTimeline>? = null
+
+    /** Opened again from Home, an album is asked for afresh. */
+    fun closeAlbum() { opened = null }
+
+    fun openedAlbum(id: String): FlatTimeline? = opened?.takeIf { it.first == id }?.second
+
+    /** The photos of an album, or the favorites in [library] when [album] is null, by month. */
+    suspend fun collection(album: String?, library: FlatTimeline): FlatTimeline = withContext(Dispatchers.Default) {
+        val photos = if (album == null) library.photos.filter { it.isStarred } else Timeline.visible(albums.items(album).filter { it.deletedAt == null })
+        FlatTimeline(Timeline.sections(photos, Grouping.MONTH))
+    }.also { if (album != null) opened = album to it }
+
+    /** The album's own cover, or its first photo when it names none that is still in the library. */
+    suspend fun albumCover(album: Album): MediaItem? {
+        albumCovers[album.id]?.let { (count, item) -> if (count == album.photoCount && (album.coverPhotoId == null || album.coverPhotoId == item.id)) return item }
+        val named = album.coverPhotoId?.let { id -> withContext(Dispatchers.Default) { library.items.value.firstOrNull { it.id == id } } }
+        val cover = named ?: if (album.photoCount == 0) null else try {
+            albums.items(album.id).firstOrNull { it.deletedAt == null }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return cover?.also { albumCovers[album.id] = album.photoCount to it }
     }
 
     /** What OK plays for [item]: the video itself, or what a Live or Motion Photo recorded around it. */
@@ -174,6 +207,8 @@ class TvGraph(context: Context) {
         content.clear()
         images.clear()
         albums.reset()
+        albumCovers.clear()
+        opened = null
         slideshow.clear()
         order = null
         albumFile.delete()

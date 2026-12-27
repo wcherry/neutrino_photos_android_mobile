@@ -1,5 +1,6 @@
 package com.neutrino.photos.tv
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -8,6 +9,7 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,7 +44,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -62,6 +67,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -69,54 +75,126 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import com.neutrino.photos.core.media.FlatTimeline
+import com.neutrino.photos.core.model.Album
 import com.neutrino.photos.core.model.MediaItem
+import com.neutrino.shared.core.api.ApiException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
 
 private const val COLUMNS = 6
 
-/** The library: the grid, and over it either one photo or Settings. */
+/** What can be on screen over Home. Each is left by Back, to the one under it. */
+private sealed interface Screen {
+    data object All : Screen
+    /** Favorites, or one album: the photos are fetched when it opens. */
+    data class Collection(val title: String, val album: Album?) : Screen
+    /** The photos as they were when one was opened, so a refresh doesn't move them under the viewer. */
+    data class Viewer(val photos: List<MediaItem>, val start: Int) : Screen
+    data object SlideshowSetup : Screen
+    data object Playing : Screen
+    data object Settings : Screen
+}
+
+/** Home, and whatever was opened from it. */
 @Composable
 fun LibraryScreen(graph: TvGraph) {
     val timeline by graph.timeline.collectAsState()
     val error by graph.library.error.collectAsState()
     val unreachable by graph.library.unreachable.collectAsState()
-    var settings by remember { mutableStateOf(false) }
-    var setup by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf(false) }
-    /** The photos as they were when one was opened, so a refresh doesn't move them under the viewer. */
-    var viewing by remember { mutableStateOf<Pair<List<MediaItem>, Int>?>(null) }
-    /** The photo the grid's focus returns to. */
-    var focused by remember { mutableStateOf<String?>(null) }
+    val albums by graph.albums.albums.collectAsState()
+    val stack = remember { mutableStateListOf<Screen>() }
+    val home = remember { HomeState() }
+    /** The photo each grid's focus returns to. */
+    val focused = remember { mutableStateMapOf<Screen, String>() }
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    val rows by produceState<List<PhotoRow>?>(null, timeline, today) {
+        val from = timeline
+        value = if (from == null || from.photos.isEmpty()) null else withContext(Dispatchers.Default) { PhotoRow.of(from, today) }
+    }
 
     LifecycleStartEffect(Unit) {
+        today = LocalDate.now()
         graph.refresh()
         onStopOrDispose { }
     }
 
-    val open = viewing
+    fun open(screen: Screen) { stack += screen }
+    fun back() { stack.removeLastOrNull() }
+    val top = stack.lastOrNull()
     val shown = timeline
+    val notice = if (unreachable) "Offline" else null
+    BackHandler(top is Screen.All || top is Screen.Collection) { focused.remove(top); graph.closeAlbum(); back() }
+
+    @Composable
+    fun Photos(screen: Screen, of: FlatTimeline, title: String?) = Grid(
+        graph, of, focused[screen], title, notice, onFocused = { focused[screen] = it },
+        onOpen = { open(Screen.Viewer(of.photos, it)) }, onSlideshow = { open(Screen.SlideshowSetup) }, onSettings = { open(Screen.Settings) },
+    )
+
     when {
-        playing -> SlideshowScreen(graph) { playing = false }
-        setup -> SlideshowSetupScreen(graph, onStart = { playing = true }, onBack = { setup = false })
-        settings -> SettingsScreen(graph) { settings = false }
-        open != null -> ViewerScreen(graph, open.first, open.second) { index -> focused = open.first[index].id; viewing = null }
+        top is Screen.Playing -> SlideshowScreen(graph) { back() }
+        top is Screen.SlideshowSetup -> SlideshowSetupScreen(graph, onStart = { open(Screen.Playing) }, onBack = { back() })
+        top is Screen.Settings -> SettingsScreen(graph) { back() }
+        top is Screen.Viewer -> ViewerScreen(graph, top.photos, top.start) { index ->
+            back()
+            val under = stack.lastOrNull()
+            if (under != null) focused[under] = top.photos[index].id
+            // On Home it is the row's tile, when they are still within the row.
+            else home.focused?.let { (row, _) -> if (rows?.any { r -> r.key == row && r.shown.any { it.id == top.photos[index].id } } == true) home.focused = row to top.photos[index].id }
+        }
         shown == null && (error != null || unreachable) -> Message("Couldn’t load your library", if (unreachable) "The server can’t be reached. Check this TV’s connection." else error) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 FocusedButton("Try again") { graph.refresh(force = true) }
-                androidx.tv.material3.Button(onClick = { settings = true }) { androidx.tv.material3.Text("Settings") }
+                androidx.tv.material3.Button(onClick = { open(Screen.Settings) }) { androidx.tv.material3.Text("Settings") }
             }
         }
         shown == null -> Message("Loading your library…", "The first time can take a minute.", busy = true)
-        shown.photos.isEmpty() -> Message("No photos yet", "Photos you add on your phone or the web will show here.") { FocusedButton("Settings") { settings = true } }
-        else -> Grid(graph, shown, focused, if (unreachable) "Offline" else null, onFocused = { focused = it },
-            onOpen = { index -> viewing = shown.photos to index }, onSlideshow = { setup = true }, onSettings = { settings = true })
+        shown.photos.isEmpty() -> Message("No photos yet", "Photos you add on your phone or the web will show here.") { FocusedButton("Settings") { open(Screen.Settings) } }
+        top is Screen.All -> Photos(top, shown, null)
+        top is Screen.Collection -> CollectionScreen(graph, top.album, shown) { Photos(top, it, top.title) }
+        else -> rows?.let { ready ->
+            HomeScreen(graph, home, ready, albums, notice,
+                onOpen = { row, i -> open(Screen.Viewer(row.photos, i)) },
+                onMore = { row -> open(if (row.key == PhotoRow.FAVORITES) Screen.Collection(row.title, null) else Screen.All) },
+                onAlbum = { open(Screen.Collection(it.title, it)) },
+                onAll = { open(Screen.All) }, onSlideshow = { open(Screen.SlideshowSetup) }, onSettings = { open(Screen.Settings) })
+        }
+    }
+}
+
+/** An album's photos, or the favorites when [album] is null, once they are here. */
+@Composable
+private fun CollectionScreen(graph: TvGraph, album: Album?, library: FlatTimeline, content: @Composable (FlatTimeline) -> Unit) {
+    var attempt by remember { mutableIntStateOf(0) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var photos by remember { mutableStateOf(album?.let { graph.openedAlbum(it.id) }) }
+    LaunchedEffect(attempt) {
+        if (photos != null) return@LaunchedEffect
+        failure = null
+        try {
+            photos = graph.collection(album?.id, library)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure = if (e is ApiException.Network) "The server can’t be reached. Check this TV’s connection." else e.message ?: "Try again in a moment."
+        }
+    }
+    val ready = photos
+    when {
+        ready != null && ready.photos.isNotEmpty() -> content(ready)
+        ready != null -> Message("Nothing here yet", "Press Back to go home.")
+        failure != null -> Message("Couldn’t open this album", failure) { FocusedButton("Try again") { attempt++ } }
+        else -> Message("Opening…", "", busy = true)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Grid(graph: TvGraph, timeline: FlatTimeline, focusedId: String?, notice: String?, onFocused: (String) -> Unit, onOpen: (Int) -> Unit, onSlideshow: () -> Unit, onSettings: () -> Unit) {
+private fun Grid(graph: TvGraph, timeline: FlatTimeline, focusedId: String?, title: String?, notice: String?, onFocused: (String) -> Unit, onOpen: (Int) -> Unit, onSlideshow: () -> Unit, onSettings: () -> Unit) {
     // Where to start, and where a month chosen on the left leads: one photo at a time is the target.
     val start = remember { timeline.photos.indexOfFirst { it.id == focusedId }.coerceAtLeast(0) }
     var target by remember { mutableIntStateOf(start) }
@@ -137,7 +215,7 @@ private fun Grid(graph: TvGraph, timeline: FlatTimeline, focusedId: String?, not
     }
 
     Row(Modifier.fillMaxSize()) {
-        Rail(timeline, current, notice, rail, onSlideshow, onSettings) { section ->
+        Rail(timeline, current, title, notice, rail, onSlideshow, onSettings) { section ->
             target = timeline.sections[section].photo
             jumps++
         }
@@ -180,7 +258,7 @@ private fun Grid(graph: TvGraph, timeline: FlatTimeline, focusedId: String?, not
  * the rows ahead are on screen, and laid out for the next press to land on.
  */
 @OptIn(ExperimentalFoundationApi::class)
-private object Pivot : BringIntoViewSpec {
+internal object Pivot : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = offset - (containerSize - size) / 3
 }
 
@@ -191,16 +269,19 @@ private fun above(timeline: FlatTimeline, index: Int): Int {
     return if (row == 0) section.cell else section.cell + 1 + (row - 1) * COLUMNS
 }
 
-/** Slideshow and Settings, then every month: OK on one takes the grid there. */
+/** Slideshow and Settings, or the [title] of an album, then every month: OK on one takes the grid there. */
 @Composable
-private fun Rail(timeline: FlatTimeline, current: Int, notice: String?, request: FocusRequester, onSlideshow: () -> Unit, onSettings: () -> Unit, onMonth: (Int) -> Unit) {
+private fun Rail(timeline: FlatTimeline, current: Int, title: String?, notice: String?, request: FocusRequester, onSlideshow: () -> Unit, onSettings: () -> Unit, onMonth: (Int) -> Unit) {
     val list = rememberLazyListState(maxOf(0, current - 4))
     var inside by remember { mutableStateOf(false) }
     // Follows the grid, but holds still while someone is choosing.
     LaunchedEffect(current) { if (!inside) list.scrollToItem(maxOf(0, current - 4)) }
     Column(Modifier.width(216.dp).fillMaxHeight().padding(start = 40.dp, top = 27.dp).onFocusChanged { inside = it.hasFocus }) {
-        RailItem("Slideshow", icon = Icons.Filled.Slideshow, onClick = onSlideshow)
-        RailItem("Settings", icon = Icons.Filled.Settings, onClick = onSettings)
+        if (title != null) Text(title, Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onBackground)
+        else {
+            RailItem("Slideshow", icon = Icons.Filled.Slideshow, onClick = onSlideshow)
+            RailItem("Settings", icon = Icons.Filled.Settings, onClick = onSettings)
+        }
         notice?.let { Text(it, Modifier.padding(start = 12.dp, top = 4.dp), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         LazyColumn(Modifier.weight(1f).padding(top = 12.dp), list, contentPadding = PaddingValues(bottom = 27.dp)) {
             items(timeline.sections.size, key = { timeline.sections[it].key }) { i ->
@@ -230,7 +311,11 @@ private fun RailItem(label: String, modifier: Modifier = Modifier, icon: ImageVe
 }
 
 @Composable
-private fun Cell(graph: TvGraph, item: MediaItem, modifier: Modifier, onClick: () -> Unit) {
+internal fun Cell(graph: TvGraph, item: MediaItem, modifier: Modifier, onClick: () -> Unit) = Cell(graph to item, modifier, onClick)
+
+/** A square to press: a photo with its marks, or with no [photo] just [content]. */
+@Composable
+internal fun Cell(photo: Pair<TvGraph, MediaItem>?, modifier: Modifier, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit = {}) {
     Surface(
         onClick, modifier.aspectRatio(1f),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
@@ -238,12 +323,15 @@ private fun Cell(graph: TvGraph, item: MediaItem, modifier: Modifier, onClick: (
         border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(3.dp, Color.White), shape = RoundedCornerShape(6.dp))),
         colors = ClickableSurfaceDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        Cover(graph, item, Modifier.fillMaxSize(), ContentScale.Crop)
-        when {
-            item.kind == MediaItem.Kind.VIDEO -> Badge(Icons.Filled.PlayCircle, Modifier.align(Alignment.TopEnd))
-            item.isMotion -> Badge(Icons.Filled.MotionPhotosOn, Modifier.align(Alignment.TopEnd))
+        photo?.let { (graph, item) ->
+            Cover(graph, item, Modifier.fillMaxSize(), ContentScale.Crop)
+            when {
+                item.kind == MediaItem.Kind.VIDEO -> Badge(Icons.Filled.PlayCircle, Modifier.align(Alignment.TopEnd))
+                item.isMotion -> Badge(Icons.Filled.MotionPhotosOn, Modifier.align(Alignment.TopEnd))
+            }
+            if (item.isStarred) Badge(Icons.Filled.Star, Modifier.align(Alignment.BottomStart))
         }
-        if (item.isStarred) Badge(Icons.Filled.Star, Modifier.align(Alignment.BottomStart))
+        content()
     }
 }
 
