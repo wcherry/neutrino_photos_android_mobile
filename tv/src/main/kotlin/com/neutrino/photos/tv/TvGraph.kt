@@ -14,6 +14,7 @@ import com.neutrino.photos.core.model.MediaItem
 import com.neutrino.photos.core.service.AlbumService
 import com.neutrino.photos.core.service.MediaContentService
 import com.neutrino.photos.core.service.PhotoLibrary
+import com.neutrino.photos.core.service.Video
 import com.neutrino.shared.android.NeutrinoAccount
 import com.neutrino.shared.core.api.ApiException
 import com.neutrino.shared.core.api.NeutrinoApps
@@ -34,7 +35,7 @@ class TvGraph(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val account = NeutrinoAccount(context, NeutrinoApps.photosTv, "NeutrinoPhotosTV-Android/${BuildConfig.VERSION_NAME}") { http, auth -> PhotosApi(http, auth) }
     val content = MediaContentService(account.api, { account.keys.keyring() }, File(context.cacheDir, "photos"), CACHE_BYTES)
-    val library = PhotoLibrary(account.api, scope, File(context.noBackupFilesDir, "photos/library.json"), readCacheNow = false)
+    val library = PhotoLibrary(account.api, scope, File(context.noBackupFilesDir, "photos/library.json"), readCacheNow = false, includeDrive = true)
     val images = TvImages(content)
     val albums = AlbumService(account.api, scope)
     val slideshow = SlideshowStore(account.settings.prefs)
@@ -90,7 +91,7 @@ class TvGraph(context: Context) {
             if (library.error.value == null && !library.unreachable.value) {
                 refreshedAt = SystemClock.elapsedRealtime()
                 if (library.items.value.isEmpty()) _timeline.value = FlatTimeline(emptyList())
-                Log.i(LOG_TAG, "library: ${library.items.value.size} items in ${refreshedAt - start} ms")
+                Log.i(LOG_TAG, "library: ${library.items.value.size} items, ${library.items.value.count { it.isDriveOnly }} only in Drive, in ${refreshedAt - start} ms")
             }
         }
     }
@@ -99,6 +100,13 @@ class TvGraph(context: Context) {
     suspend fun viewable(item: MediaItem): File {
         if (item.fileId !in content.previews && content.cachedOriginal(item) == null) previewIndex?.join()
         return content.viewable(item)
+    }
+
+    /** What OK plays for [item]: the video itself, or what a Live or Motion Photo recorded around it. */
+    suspend fun playable(item: MediaItem, progress: (Float) -> Unit): Video {
+        if (item.kind == MediaItem.Kind.VIDEO) return content.video(item, progress)
+        val clip = withContext(Dispatchers.Default) { Timeline.clipOf(item, library.items.value) }
+        return if (clip != null) content.video(clip, progress) else Video.Stored(content.motionClip(item, null))
     }
 
     /** The photos of [source], newest first; null while the library is still loading. */

@@ -1,6 +1,7 @@
 package com.neutrino.photos.core.model
 
 import com.neutrino.shared.core.api.DriveDate
+import com.neutrino.shared.core.api.FileDto
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -35,6 +36,10 @@ data class PhotoDto(
 
 @Serializable
 data class PhotoListDto(val photos: List<PhotoDto> = emptyList(), val total: Int = 0)
+
+/** `GET /api/v1/drive/files?type=photo`. */
+@Serializable
+data class DriveImagesDto(val files: List<FileDto> = emptyList(), val total: Int = 0)
 
 @Serializable
 data class AlbumDto(
@@ -99,6 +104,9 @@ data class MediaItem(
     val isGoogleMotionPhoto: Boolean get() = motionSubtype == MOTION_GOOGLE && kind == Kind.PHOTO
     val isMotion: Boolean get() = isLivePhoto || isGoogleMotionPhoto
 
+    /** An image that is in Drive but has no photo record: see [ofDriveFile]. */
+    val isDriveOnly: Boolean get() = id.startsWith(DRIVE_ONLY)
+
     fun daysUntilPurge(now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): Long? {
         val deleted = deletedAt ?: return null
         val due = LocalDate.ofInstant(deleted, zone).plusDays(TRASH_RETENTION_DAYS)
@@ -107,8 +115,23 @@ data class MediaItem(
 
     companion object {
         const val TRASH_RETENTION_DAYS = 30L
+        private const val DRIVE_ONLY = "drive:"
         const val MOTION_GOOGLE = "motion_photo_google"
         const val MOTION_APPLE = "live_photo_apple"
+
+        /**
+         * A picture that reached Drive without Photos: through the Drive apps, desktop sync or the web.
+         * Only Photos registers a record, so it has no capture date and files under Drive's own date.
+         * Anything that addresses a photo record would have to register it first.
+         */
+        fun ofDriveFile(file: FileDto): MediaItem {
+            val created = DriveDate.parse(file.createdAt) ?: Instant.EPOCH
+            return MediaItem(
+                id = DRIVE_ONLY + file.id, fileId = file.id, fileName = file.name, mimeType = file.mimeType ?: "image/*", sizeBytes = file.sizeBytes ?: 0,
+                thumbnailUrl = file.coverThumbnailUrl, isStarred = false, isArchived = false, captureDate = null, createdAt = created,
+                updatedAt = DriveDate.parse(file.updatedAt) ?: created, deletedAt = null, metadata = null,
+            )
+        }
 
         fun of(dto: PhotoDto) = MediaItem(
             id = dto.id, fileId = dto.fileId, fileName = dto.fileName, mimeType = dto.mimeType, sizeBytes = dto.sizeBytes,

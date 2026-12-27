@@ -13,12 +13,15 @@ import com.neutrino.photos.core.service.PhotoLibrary
 import com.neutrino.photos.core.service.PreparedMedia
 import com.neutrino.photos.core.service.UploadSource
 import com.neutrino.photos.core.service.Uploader
+import com.neutrino.photos.core.service.Video
 import com.neutrino.shared.core.FakeServer
 import com.neutrino.shared.core.api.NeutrinoApps
 import com.neutrino.shared.core.crypto.B64
+import com.neutrino.shared.core.crypto.SecretStream
 import com.neutrino.shared.core.keys.DeviceKeyCheck
 import com.neutrino.shared.core.keys.InMemoryKeyringStore
 import com.neutrino.shared.core.keys.KeyManager
+import com.neutrino.shared.core.keys.openDek
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,6 +77,7 @@ class ServicesTest {
 
     // ── The fake Photos service ────────────────────────────────────────────────────────────────
     private val records = LinkedHashMap<String, JsonObject>()
+    private var driveListing = true
     private val albums = LinkedHashMap<String, Pair<String, MutableList<String>>>()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -86,11 +90,22 @@ class ServicesTest {
             return MockResponse().setResponseCode(200).setBody(Buffer().write(B64.decode(t)!!))
         }
         when {
+            path == "/api/v1/drive/files" && r.method == "GET" -> {
+                if (!driveListing) return fake.status(500)
+                val images = fake.files.values.filter { it.mimeType.startsWith("image/") }
+                val limit = minOf(2, r.requestUrl!!.queryParameter("limit")!!.toInt())
+                return fake.ok(buildJsonObject {
+                    put("total", images.size)
+                    put("files", buildJsonArray { images.drop(r.requestUrl!!.queryParameter("offset")!!.toInt()).take(limit).forEach { f ->
+                        add(buildJsonObject { put("id", f.id); put("name", f.name); put("mimeType", f.mimeType); put("sizeBytes", f.blob.size); put("createdAt", "2023-05-04T10:00:00") })
+                    } })
+                }.toString())
+            }
             path == "/api/v1/photos" && r.method == "GET" -> {
                 val archived = r.requestUrl!!.queryParameter("archivedOnly") == "true"
                 val limit = r.requestUrl!!.queryParameter("limit")!!.toInt()
                 val offset = r.requestUrl!!.queryParameter("offset")!!.toInt()
-                return list(records.values.filter { it["deletedAt"] is JsonNull && it.bool("isArchived") == archived }.drop(offset).take(limit))
+                return list(records.values.filter { it["deletedAt"] is JsonNull && (archived || !it.bool("isArchived")) }.drop(offset).take(limit))
             }
             path == "/api/v1/photos" && r.method == "POST" -> {
                 val fileId = body["fileId"]!!.jsonPrimitive.content
@@ -302,6 +317,65 @@ class ServicesTest {
         assertFalse(file.exists())
     }
 
+    private suspend fun uploadedVideo(bytes: ByteArray, seal: ((ByteArray) -> ByteArray)? = null): MediaItem {
+        val id = Uploader(api, check, File(tmp, "up-v")).upload(UploadSource.of(bytes, "clip.mov", "video/quicktime"), null).id
+        if (seal != null) {
+            val dek = keys.load(fake.userId)!!.openDek(api.fileKey(id)!!.encryptedFileKey, 1)!!.first
+            fake.files[id] = fake.files[id]!!.copy(blob = seal(dek))
+        }
+        return MediaItem(id, id, "clip.mov", "video/quicktime", bytes.size.toLong(), null, false, false, null, Instant.EPOCH, Instant.EPOCH, null, null)
+    }
+
+    @Test
+    fun aSeekableVideoIsReadFromAnywhereAndNeverStored() = runBlocking {
+        val bytes = Random.nextBytes(5_300_000)
+        val item = uploadedVideo(bytes)
+        val stream = (content.video(item) as Video.Streamed).stream
+        assertEquals(bytes.size.toLong(), stream.length)
+        fun read(from: Int, count: Int) = stream.reader(from.toLong()).use { r ->
+            val out = ByteArray(count)
+            var n = 0
+            while (n < count) { val got = r.read(out, n, count - n); if (got < 0) break; n += got }
+            out.copyOf(n)
+        }
+        for ((from, count) in listOf(5_200_000 to 200_000, 0 to 100, 1_048_570 to 20, 0 to bytes.size)) {
+            assertArrayEquals("$count from $from", bytes.copyOfRange(from, minOf(bytes.size, from + count)), read(from, count))
+        }
+        assertEquals("nothing on disk", 0, File(tmp, "media/media").list().orEmpty().size)
+
+        // A chunk that was changed on the server is refused, not played.
+        val blob = fake.files[item.fileId]!!.blob
+        blob[blob.size - 1] = (blob[blob.size - 1].toInt() xor 1).toByte()
+        val again = (content.video(item) as Video.Streamed).stream
+        assertTrue(runCatching { again.reader(5_290_000).read(ByteArray(10), 0, 10) }.exceptionOrNull() is java.io.IOException)
+        stream.close()
+    }
+
+    @Test
+    fun anOlderVideoIsDownloadedWholeWithProgress() = runBlocking {
+        val bytes = Random.nextBytes(700_000)
+        val item = uploadedVideo(bytes) { dek -> SecretStream.encrypt(bytes, dek) }
+        val seen = mutableListOf<Float>()
+        val file = (content.video(item) { seen += it } as Video.Stored).file
+        assertArrayEquals(bytes, file.readBytes())
+        assertEquals(1f, seen.last(), 0f)
+        assertEquals(seen.sorted(), seen)
+        assertEquals("the second time it is already here", file, (content.video(item) as Video.Stored).file)
+    }
+
+    @Test
+    fun trimmingSparesTheFileBeingOpenedAndDropsBigOnesFirst() {
+        content.capacityBytes = 1000
+        val dir = File(tmp, "media/media").apply { mkdirs() }
+        fun file(name: String, size: Int, at: Long) = File(dir, name).apply { writeBytes(ByteArray(size)); setLastModified(at) }
+        file("a", 100, 1000); file("b", 100, 2000)
+        val video = file("video", 5000, 3000)
+        content.trim(keep = video)
+        assertEquals(setOf("a", "b", "video"), dir.list()!!.toSet())
+        content.trim()
+        assertEquals(setOf("a", "b"), dir.list()!!.toSet())
+    }
+
     @Test
     fun trimmingCoversDropsTheOldest() {
         for (i in 1..3) { content.keepThumbnail("f$i", ByteArray(100)); File(tmp, "media/thumbs/f$i.jpg").setLastModified(i * 1000L) }
@@ -332,6 +406,39 @@ class ServicesTest {
         library.moveToTrash(listOf(a.id)).join()
         library.emptyTrash().join()
         assertNull(records[a.id])
+    }
+
+    @Test
+    fun imagesOnlyInDriveJoinTheLibraryOnce() = runBlocking {
+        suspend fun photo(i: Int) = (pipeline.import(prepared(Random.nextBytes(1000 + i), preview = Random.nextBytes(100))) as ImportPipeline.Outcome.Imported).item
+        val kept = photo(1)
+        val archived = photo(2)
+        val trashed = photo(3)
+        val uploader = Uploader(api, check, File(tmp, "up-d"))
+        val bytes = Random.nextBytes(500)
+        val plain = (1..3).map { uploader.upload(UploadSource.of(bytes, "drive$it.jpg", "image/jpeg"), null).id }
+        val tv = PhotoLibrary(api, scope, File(tmp, "tv.json"), readCacheNow = false, includeDrive = true)
+        api.update(archived.id, isArchived = true)
+        api.moveToTrash(trashed.id)
+
+        // No previews, no archived or trashed photo coming back as its file, and no photo twice.
+        tv.load()
+        assertNull(tv.error.value)
+        assertEquals(setOf(kept.fileId) + plain, tv.items.value.map { it.fileId }.toSet())
+        assertEquals(4, tv.items.value.size)
+        val image = tv.items.value.first { it.fileId == plain[0] }
+        assertTrue(image.isDriveOnly)
+        assertEquals("filed under Drive's date", Instant.parse("2023-05-04T10:00:00Z"), image.timelineDate)
+        assertArrayEquals(bytes, content.original(image).readBytes())
+
+        // Drive's listing failing costs nothing already on screen.
+        driveListing = false
+        tv.load()
+        assertEquals(4, tv.items.value.size)
+        // They survive a restart, and a library that didn't ask for them has none.
+        assertEquals(4, PhotoLibrary(api, scope, File(tmp, "tv.json")).items.value.size)
+        library.load()
+        assertEquals(listOf(kept.id), library.items.value.map { it.id })
     }
 
     @Test
