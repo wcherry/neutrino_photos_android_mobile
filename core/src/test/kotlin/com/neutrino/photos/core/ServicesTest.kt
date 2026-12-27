@@ -13,12 +13,15 @@ import com.neutrino.photos.core.service.PhotoLibrary
 import com.neutrino.photos.core.service.PreparedMedia
 import com.neutrino.photos.core.service.UploadSource
 import com.neutrino.photos.core.service.Uploader
+import com.neutrino.photos.core.service.Video
 import com.neutrino.shared.core.FakeServer
 import com.neutrino.shared.core.api.NeutrinoApps
 import com.neutrino.shared.core.crypto.B64
+import com.neutrino.shared.core.crypto.SecretStream
 import com.neutrino.shared.core.keys.DeviceKeyCheck
 import com.neutrino.shared.core.keys.InMemoryKeyringStore
 import com.neutrino.shared.core.keys.KeyManager
+import com.neutrino.shared.core.keys.openDek
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -300,6 +303,65 @@ class ServicesTest {
         loading.join()
         assertTrue(next.items.value.isEmpty())
         assertFalse(file.exists())
+    }
+
+    private suspend fun uploadedVideo(bytes: ByteArray, seal: ((ByteArray) -> ByteArray)? = null): MediaItem {
+        val id = Uploader(api, check, File(tmp, "up-v")).upload(UploadSource.of(bytes, "clip.mov", "video/quicktime"), null).id
+        if (seal != null) {
+            val dek = keys.load(fake.userId)!!.openDek(api.fileKey(id)!!.encryptedFileKey, 1)!!.first
+            fake.files[id] = fake.files[id]!!.copy(blob = seal(dek))
+        }
+        return MediaItem(id, id, "clip.mov", "video/quicktime", bytes.size.toLong(), null, false, false, null, Instant.EPOCH, Instant.EPOCH, null, null)
+    }
+
+    @Test
+    fun aSeekableVideoIsReadFromAnywhereAndNeverStored() = runBlocking {
+        val bytes = Random.nextBytes(5_300_000)
+        val item = uploadedVideo(bytes)
+        val stream = (content.video(item) as Video.Streamed).stream
+        assertEquals(bytes.size.toLong(), stream.length)
+        fun read(from: Int, count: Int) = stream.reader(from.toLong()).use { r ->
+            val out = ByteArray(count)
+            var n = 0
+            while (n < count) { val got = r.read(out, n, count - n); if (got < 0) break; n += got }
+            out.copyOf(n)
+        }
+        for ((from, count) in listOf(5_200_000 to 200_000, 0 to 100, 1_048_570 to 20, 0 to bytes.size)) {
+            assertArrayEquals("$count from $from", bytes.copyOfRange(from, minOf(bytes.size, from + count)), read(from, count))
+        }
+        assertEquals("nothing on disk", 0, File(tmp, "media/media").list().orEmpty().size)
+
+        // A chunk that was changed on the server is refused, not played.
+        val blob = fake.files[item.fileId]!!.blob
+        blob[blob.size - 1] = (blob[blob.size - 1].toInt() xor 1).toByte()
+        val again = (content.video(item) as Video.Streamed).stream
+        assertTrue(runCatching { again.reader(5_290_000).read(ByteArray(10), 0, 10) }.exceptionOrNull() is java.io.IOException)
+        stream.close()
+    }
+
+    @Test
+    fun anOlderVideoIsDownloadedWholeWithProgress() = runBlocking {
+        val bytes = Random.nextBytes(700_000)
+        val item = uploadedVideo(bytes) { dek -> SecretStream.encrypt(bytes, dek) }
+        val seen = mutableListOf<Float>()
+        val file = (content.video(item) { seen += it } as Video.Stored).file
+        assertArrayEquals(bytes, file.readBytes())
+        assertEquals(1f, seen.last(), 0f)
+        assertEquals(seen.sorted(), seen)
+        assertEquals("the second time it is already here", file, (content.video(item) as Video.Stored).file)
+    }
+
+    @Test
+    fun trimmingSparesTheFileBeingOpenedAndDropsBigOnesFirst() {
+        content.capacityBytes = 1000
+        val dir = File(tmp, "media/media").apply { mkdirs() }
+        fun file(name: String, size: Int, at: Long) = File(dir, name).apply { writeBytes(ByteArray(size)); setLastModified(at) }
+        file("a", 100, 1000); file("b", 100, 2000)
+        val video = file("video", 5000, 3000)
+        content.trim(keep = video)
+        assertEquals(setOf("a", "b", "video"), dir.list()!!.toSet())
+        content.trim()
+        assertEquals(setOf("a", "b"), dir.list()!!.toSet())
     }
 
     @Test
