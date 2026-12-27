@@ -27,6 +27,13 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Unsigned until a release key exists; see agent_docs/android-port.md.
         }
+        // Release code under the debug key, for installing on a TV with adb: a debug build is several
+        // times slower at decrypting and drawing. It updates a debug build in place.
+        create("sideload") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
     }
 
     compileOptions {

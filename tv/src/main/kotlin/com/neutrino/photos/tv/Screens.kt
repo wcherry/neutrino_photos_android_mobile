@@ -1,13 +1,8 @@
 package com.neutrino.photos.tv
 
-import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import android.os.SystemClock
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,25 +26,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.tv.material3.Button
-import com.neutrino.photos.core.model.MediaItem
 import com.neutrino.shared.android.ui.auth.LoginScreen
 import com.neutrino.shared.android.ui.keys.RecoveryKitScreen
 import com.neutrino.shared.android.ui.keys.qrBitmap
 import com.neutrino.shared.core.keys.TvPairing
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 
 /** A TV can crop the edges of the picture: everything stays 5% in. */
-private val SafeArea = Modifier.padding(horizontal = 48.dp, vertical = 27.dp)
+internal val SafeArea = Modifier.padding(horizontal = 48.dp, vertical = 27.dp)
 
 // ── Setting up ──────────────────────────────────────────────────────────────────────────────────
 
@@ -116,50 +106,14 @@ fun KeyScreen(graph: TvGraph) {
     RecoveryKitScreen(onDone = { graph.account.keyringChanged() })
 }
 
-// ── Signed in ───────────────────────────────────────────────────────────────────────────────────
+// ── Settings ────────────────────────────────────────────────────────────────────────────────────
 
-/** Where the library will be: the account, and its newest photo as proof the key opens it. */
 @Composable
-fun ReadyScreen(graph: TvGraph) {
-    val items by graph.library.items.collectAsState()
-    val error by graph.library.error.collectAsState()
-    val unreachable by graph.library.unreachable.collectAsState()
-    val loading by graph.library.isLoading.collectAsState()
-    var photo by remember { mutableStateOf<Bitmap?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    var removing by remember { mutableStateOf(false) }
-    var indexed by remember { mutableStateOf(false) }
+fun SettingsScreen(graph: TvGraph, onBack: () -> Unit) {
     var asking by remember { mutableStateOf(false) }
-    val newest = remember(items) { items.filter { it.kind == MediaItem.Kind.PHOTO }.maxByOrNull { it.timelineDate } }
-
-    LaunchedEffect(Unit) {
-        launch { graph.library.load() }
-        graph.content.refreshPreviewIndex()
-        indexed = true
-    }
-    LaunchedEffect(newest?.fileId, indexed) {
-        val item = newest ?: return@LaunchedEffect
-        // Until the previews are known, `viewable` would fetch the whole original.
-        if (!indexed && graph.content.cachedPreview(item) == null && graph.content.cachedOriginal(item) == null) return@LaunchedEffect
-        try {
-            photo = withContext(Dispatchers.IO) {
-                val start = SystemClock.elapsedRealtime()
-                val file = graph.content.viewable(item)
-                val opened = SystemClock.elapsedRealtime()
-                decode(file).also {
-                    Log.i(TvGraph.LOG_TAG, "opened ${file.length() / 1024} KB in ${opened - start} ms, decoded in ${SystemClock.elapsedRealtime() - opened} ms")
-                }
-            }
-            failure = null
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            failure = e.message
-        }
-    }
-
+    var removing by remember { mutableStateOf(false) }
+    BackHandler { if (asking) asking = false else onBack() }
     if (asking) {
-        BackHandler { asking = false }
         Message("Remove this TV?", "It will be signed out, and your key and photos erased from it. To use it again you’ll need to scan its code.") {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 FocusedButton("Keep") { asking = false }
@@ -171,39 +125,15 @@ fun ReadyScreen(graph: TvGraph) {
                 }) { androidx.tv.material3.Text(if (removing) "Removing…" else "Remove") }
             }
         }
-        return
-    }
-    Row(Modifier.fillMaxSize().then(SafeArea), horizontalArrangement = Arrangement.spacedBy(48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Title("This TV is set up")
-            Body(graph.account.auth.email.orEmpty())
-            Body(
-                when {
-                    unreachable -> "Can’t reach the server. Showing what this TV has."
-                    error != null -> error!!
-                    items.isEmpty() -> if (loading) "Loading your library…" else "Your library is empty."
-                    items.size == 1 -> "1 photo or video"
-                    else -> "${items.size} photos and videos"
-                },
-                dim = true,
-            )
-            failure?.let { Body(it) }
-            FocusedButton("Remove this TV") { asking = true }
-        }
-        Box(Modifier.weight(1.4f).fillMaxSize(), contentAlignment = Alignment.Center) {
-            photo?.let { Image(it.asImageBitmap(), newest?.displayName, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-                ?: if (newest != null && failure == null) CircularProgressIndicator() else Unit
+    } else {
+        Message(graph.account.auth.email ?: "Signed in", "Neutrino Photos ${BuildConfig.VERSION_NAME}") {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                FocusedButton("Back to photos", onBack)
+                Button(onClick = { asking = true }) { androidx.tv.material3.Text("Remove this TV") }
+            }
         }
     }
 }
-
-/** Never larger than the 1080p a TV draws apps at: a 48 MP original at full size is 190 MB. */
-private fun decode(file: File): Bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
-    val long = maxOf(info.size.width, info.size.height)
-    if (long > MAX_EDGE) decoder.setTargetSize(maxOf(1, info.size.width * MAX_EDGE / long), maxOf(1, info.size.height * MAX_EDGE / long))
-}
-
-private const val MAX_EDGE = 1920
 
 // ── Pieces ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -215,7 +145,7 @@ private fun Body(text: String, dim: Boolean = false) =
     Text(text, fontSize = 20.sp, lineHeight = 28.sp, color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (dim) 0.7f else 1f))
 
 @Composable
-private fun Message(title: String, detail: String?, busy: Boolean = false, actions: @Composable () -> Unit = {}) {
+internal fun Message(title: String, detail: String?, busy: Boolean = false, actions: @Composable () -> Unit = {}) {
     Column(Modifier.fillMaxSize().then(SafeArea), Arrangement.spacedBy(20.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         if (busy) CircularProgressIndicator()
         Title(title)
@@ -226,7 +156,7 @@ private fun Message(title: String, detail: String?, busy: Boolean = false, actio
 
 /** The button the remote's OK presses without moving first. */
 @Composable
-private fun FocusedButton(label: String, onClick: () -> Unit) {
+internal fun FocusedButton(label: String, onClick: () -> Unit) {
     val focus = remember { FocusRequester() }
     Button(onClick = onClick, Modifier.focusRequester(focus)) { androidx.tv.material3.Text(label) }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }

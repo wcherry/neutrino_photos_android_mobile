@@ -17,6 +17,46 @@ enum class Grouping(val label: String, val columns: Int) {
 
 data class TimelineSection(val key: String, val title: String, val subtitle: String?, val items: List<MediaItem>)
 
+/**
+ * The timeline as one flat list — a header, its photos, the next header — which a grid of tens of
+ * thousands can jump into by index. [photos] is the same photos without the headers, newest first.
+ */
+class FlatTimeline(sections: List<TimelineSection>) {
+    sealed interface Cell {
+        data class Header(val section: TimelineSection) : Cell
+        /** [index] is the photo's place in [photos]. */
+        data class Photo(val item: MediaItem, val index: Int) : Cell
+    }
+
+    data class Section(val key: String, val title: String, val cell: Int, val photo: Int)
+
+    val cells: List<Cell>
+    val photos: List<MediaItem>
+    val sections: List<Section>
+
+    init {
+        val cells = ArrayList<Cell>()
+        val photos = ArrayList<MediaItem>()
+        this.sections = sections.map { section ->
+            Section(section.key, section.title, cells.size, photos.size).also {
+                cells += Cell.Header(section)
+                section.items.forEach { cells += Cell.Photo(it, photos.size); photos += it }
+            }
+        }
+        this.cells = cells
+        this.photos = photos
+    }
+
+    /** Which of [sections] holds the photo at [index] in [photos]. */
+    fun sectionOf(index: Int): Int {
+        val at = sections.binarySearch { it.photo.compareTo(index) }
+        return (if (at >= 0) at else -at - 2).coerceAtLeast(0)
+    }
+
+    /** Where in [cells] the photo at [index] is: past every photo before it and one header a section. */
+    fun cellOf(index: Int): Int = index + sectionOf(index) + 1
+}
+
 object Timeline {
 
     /**

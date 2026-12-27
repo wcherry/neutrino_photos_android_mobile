@@ -248,6 +248,16 @@ class MediaContentService(
         }
     }
 
+    /** Drops the oldest covers past [capacity], for a device that browses a library larger than its disk. */
+    fun trimThumbnails(capacity: Long) {
+        val files = thumbs.listFiles()?.map { Triple(it, it.length(), it.lastModified()) } ?: return
+        var total = files.sumOf { it.second }
+        for ((file, size, _) in files.sortedBy { it.third }) {
+            if (total <= capacity) break
+            if (file.delete()) total -= size
+        }
+    }
+
     data class Usage(val originals: Long, val previews: Long, val thumbnails: Long)
 
     fun usage(): Usage {

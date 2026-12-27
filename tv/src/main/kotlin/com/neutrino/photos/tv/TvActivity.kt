@@ -68,7 +68,7 @@ private fun Root(keepAwake: (Boolean) -> Unit) {
             !signedIn -> SetupScreen(graph, keepAwake)
             // Signed in by password: the key has to be typed too.
             key(keyring) { !graph.account.keys.hasKey } -> KeyScreen(graph)
-            else -> key(graph.account.auth.userId) { ReadyScreen(graph) }
+            else -> key(graph.account.auth.userId) { LibraryScreen(graph) }
         }
     }
 }

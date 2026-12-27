@@ -23,7 +23,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -50,6 +52,7 @@ import java.io.File
 import java.nio.file.Files
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import kotlin.random.Random
 
 /**
@@ -271,6 +274,38 @@ class ServicesTest {
         val third = MediaContentService(api, { keys.load(fake.userId) }, File(tmp, "third"))
         third.refreshPreviewIndex()
         assertArrayEquals(previewBytes, third.viewable(item).readBytes())
+    }
+
+    @Test
+    fun aListingInFlightAtSignOutIsDropped() = runBlocking {
+        pipeline.import(prepared(Random.nextBytes(100)))
+        val file = File(tmp, "tv-library.json")
+        val tv = PhotoLibrary(api, scope, file, readCacheNow = false)
+        tv.load()
+        assertTrue(file.exists())
+
+        val next = PhotoLibrary(api, scope, file, readCacheNow = false)
+        assertTrue(next.items.value.isEmpty())
+        next.restore()
+        assertEquals(1, next.items.value.size)
+
+        val asked = CountDownLatch(1)
+        val signedOut = CountDownLatch(1)
+        fake.extraRoutes = { r, body -> if (r.path!!.startsWith("/api/v1/photos?")) { asked.countDown(); signedOut.await() }; route(r) }
+        val loading = launch(Dispatchers.IO) { next.load() }
+        withContext(Dispatchers.IO) { asked.await() }
+        next.reset()
+        signedOut.countDown()
+        loading.join()
+        assertTrue(next.items.value.isEmpty())
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun trimmingCoversDropsTheOldest() {
+        for (i in 1..3) { content.keepThumbnail("f$i", ByteArray(100)); File(tmp, "media/thumbs/f$i.jpg").setLastModified(i * 1000L) }
+        content.trimThumbnails(200)
+        assertEquals(setOf("f2.jpg", "f3.jpg"), File(tmp, "media/thumbs").list()!!.toSet())
     }
 
     @Test
