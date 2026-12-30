@@ -16,6 +16,7 @@ import com.neutrino.photos.core.service.Uploader
 import com.neutrino.photos.core.service.Video
 import com.neutrino.shared.core.FakeServer
 import com.neutrino.shared.core.api.NeutrinoApps
+import com.neutrino.shared.core.crypto.SealedThumbnail
 import com.neutrino.shared.core.crypto.B64
 import com.neutrino.shared.core.crypto.SecretStream
 import com.neutrino.shared.core.keys.DeviceKeyCheck
@@ -78,6 +79,8 @@ class ServicesTest {
     // ── The fake Photos service ────────────────────────────────────────────────────────────────
     private val records = LinkedHashMap<String, JsonObject>()
     private var driveListing = true
+    /** An older server doesn't send it. */
+    private var keyWithThumbnail = true
     private val albums = LinkedHashMap<String, Pair<String, MutableList<String>>>()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -87,7 +90,11 @@ class ServicesTest {
         fun list(items: Collection<JsonObject>) = fake.ok(buildJsonObject { put("photos", buildJsonArray { items.forEach { add(it) } }); put("total", items.size) }.toString())
         Regex("/api/v1/drive/files/([^/]+)/thumbnail").matchEntire(path)?.let { m ->
             val t = fake.files[m.groupValues[1]]?.thumbnail ?: return fake.status(404)
-            return MockResponse().setResponseCode(200).setBody(Buffer().write(B64.decode(t)!!))
+            val answer = MockResponse().setResponseCode(200)
+            if (keyWithThumbnail) fake.keyRefs[m.groupValues[1]]?.get(fake.userId)?.let { (key, version) ->
+                answer.setHeader("x-file-key", key).setHeader("x-file-key-version", version)
+            }
+            return answer.setBody(Buffer().write(B64.decode(t)!!))
         }
         when {
             path == "/api/v1/drive/files" && r.method == "GET" -> {
@@ -268,6 +275,21 @@ class ServicesTest {
         val outcomes = listOf(async(Dispatchers.IO) { pipeline.import(prepared(bytes)) }, async(Dispatchers.IO) { pipeline.import(prepared(bytes)) }).map { it.await() }
         assertEquals(1, outcomes.count { it is ImportPipeline.Outcome.Imported })
         assertEquals(1, records.size)
+    }
+
+    /** Whoever uploaded it sealed it; what is kept on this device is the picture. */
+    @Test
+    fun aSealedThumbnailOpensWithTheFilesKey() = runBlocking {
+        val item = (pipeline.import(prepared(Random.nextBytes(100))) as ImportPipeline.Outcome.Imported).item
+        val (sealedKey, version) = fake.keyRefs[item.fileId]!!.getValue(fake.userId)
+        val dek = keys.load(fake.userId)!!.openDek(sealedKey, version)!!.first
+        val image = byteArrayOf(-1, -40, -1, 7)
+        fake.files[item.fileId] = fake.files.getValue(item.fileId).copy(thumbnail = B64.encode(SealedThumbnail.seal(image, dek)))
+        for (sent in listOf(true, false)) {
+            keyWithThumbnail = sent
+            val other = MediaContentService(api, { keys.load(fake.userId) }, File(tmp, "other-$sent"))
+            assertArrayEquals(image, other.thumbnail(item)!!.readBytes())
+        }
     }
 
     @Test
