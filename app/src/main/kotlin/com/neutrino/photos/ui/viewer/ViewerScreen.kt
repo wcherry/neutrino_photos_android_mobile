@@ -65,6 +65,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -79,12 +83,14 @@ import com.neutrino.photos.media.MediaPreparer
 import com.neutrino.photos.ui.AlbumPicker
 import com.neutrino.photos.ui.MediaActions
 import com.neutrino.photos.ui.Thumbnail
+import com.neutrino.photos.ui.spokenName
 import com.neutrino.photos.ui.formatDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** Items a screen outside the library (an album) hands the viewer, so it can page through them. */
 object ViewerItems {
@@ -208,6 +214,15 @@ private fun PhotoPage(item: MediaItem, clip: MediaItem?, onZoom: (Boolean) -> Un
     }
 
     Box(Modifier.fillMaxSize().onSizeChanged { size = it }
+        // Pinching and double-tapping are TalkBack's own.
+        .semantics {
+            if (scale > 1f) stateDescription = "Zoomed ${(scale * 100).roundToInt()} percent"
+            customActions = listOf(
+                CustomAccessibilityAction("Zoom in") { setScale(scale * 1.5f); true },
+                CustomAccessibilityAction("Zoom out") { setScale(scale / 1.5f); true },
+                CustomAccessibilityAction("Show or hide the controls") { onTap(); true },
+            )
+        }
         .pointerInput(item.fileId) {
             detectTapGestures(onTap = { onTap() }, onDoubleTap = { setScale(if (scale > 1f) 1f else 2.5f) })
         }
@@ -224,7 +239,7 @@ private fun PhotoPage(item: MediaItem, clip: MediaItem?, onZoom: (Boolean) -> Un
         }) {
         val layer = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }
         val bitmap = full
-        if (bitmap != null) Image(bitmap, item.displayName, layer, contentScale = ContentScale.Fit)
+        if (bitmap != null) Image(bitmap, item.spokenName(), layer, contentScale = ContentScale.Fit)
         else Thumbnail(item, layer.background(Color.Black), contentScale = ContentScale.Fit)
         if (bitmap == null && error == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
         error?.let { Text(it, Modifier.align(Alignment.Center).padding(32.dp), color = Color.White) }

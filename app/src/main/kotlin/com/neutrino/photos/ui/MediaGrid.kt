@@ -83,6 +83,10 @@ class ThumbnailMemory(private val content: MediaContentService) {
     fun clear() = cache.evictAll()
 }
 
+/** What a picture is called when it can't be seen. A file name such as IMG_4821 says nothing. */
+fun MediaItem.spokenName(): String =
+    (if (kind == MediaItem.Kind.VIDEO) "Video" else if (isLivePhoto) "Live photo" else "Photo") + ", " + formatDateTime(timelineDate)
+
 @Composable
 fun Thumbnail(item: MediaItem, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
     val memory = LocalContext.current.graph.thumbnails
@@ -90,8 +94,8 @@ fun Thumbnail(item: MediaItem, modifier: Modifier = Modifier, contentScale: Cont
     LaunchedEffect(item.fileId, item.thumbnailUrl) { if (bitmap == null) bitmap = memory.load(item) }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
         val b = bitmap
-        if (b != null) Image(b, item.displayName, Modifier.fillMaxSize(), contentScale = contentScale)
-        else Icon(if (item.kind == MediaItem.Kind.VIDEO) Icons.Filled.PlayCircle else Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (b != null) Image(b, item.spokenName(), Modifier.fillMaxSize(), contentScale = contentScale)
+        else Icon(if (item.kind == MediaItem.Kind.VIDEO) Icons.Filled.PlayCircle else Icons.Outlined.Image, item.spokenName(), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -99,7 +103,7 @@ fun Thumbnail(item: MediaItem, modifier: Modifier = Modifier, contentScale: Cont
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaCell(item: MediaItem, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
-    Box(Modifier.aspectRatio(1f).combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    Box(Modifier.aspectRatio(1f).combinedClickable(onClickLabel = if (selecting) "Select" else "Open", onClick = onClick, onLongClickLabel = "Select", onLongClick = onLongClick)
         .then(if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary) else Modifier)) {
         Thumbnail(item, Modifier.fillMaxSize())
         Row(Modifier.align(Alignment.TopEnd).padding(4.dp)) {
