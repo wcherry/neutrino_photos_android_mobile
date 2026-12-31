@@ -233,7 +233,7 @@ class ServicesTest {
         val stored = fake.files[item.fileId]!!
         assertNull("a photograph lands in the Drive root", stored.folderId)
         assertFalse("stored as ciphertext", stored.blob.contentEquals(original))
-        assertEquals(B64.encode(byteArrayOf(9, 8, 7)), stored.thumbnail)
+        assertTrue("the server cannot see the cover", SealedThumbnail.isSealed(B64.decode(stored.thumbnail!!)!!))
         // The last upload was the preview: filed in its folder, with no cover, every field before the bytes.
         assertEquals(listOf("encrypted_metadata", "folder_id", "encrypted_file_key", "key_version", "file"), fake.lastUploadParts)
 
