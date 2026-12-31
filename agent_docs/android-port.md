@@ -104,6 +104,8 @@
   - favourite, a new album, delete, restore
   - the server rows checked directly: root folder, capture dates, metadata shape, previews in "Photo Previews"
 
+**Release build:** the minified app, on the emulator against a local server, registered, made its key, then uploaded a photo and opened it.
+
 **Not verified:**
 - a physical device, a real camera's photos, or the hosted server
 - an album made or a photo uploaded on the web or iOS, opened here
@@ -112,12 +114,11 @@
 - `/open/photo/` app links (they need `assetlinks.json` served)
 - backup on a large library and over a long run
 - app lock with biometrics
-- a release (R8) build at run time
 
 ## 5. Next session checklist
 
 1. On a physical phone, back up a real camera roll of a few hundred items, including Motion Photos and 4K video. Watch memory, battery and duplicates.
 2. Open a photo uploaded here on the web (Motion badge, info panel) and on iOS. Open web and iOS uploads here.
-3. Serve `deploy/assetlinks.json` with the release certificate and check `/open/photo/<id>`.
-4. Build `./gradlew :app:assembleRelease` with a signing config and run it.
+3. Fill in the release certificate in `static/assetlinks.json` in `wcherry/neutrino` and deploy it and check `/open/photo/<id>`.
+4. Make the release key and put a build on a test track: `neutrino_shared_android/agent_docs/releasing-android.md`.
 5. Consider a foreground-service notification for long backups. WorkManager's 10-minute window per run is enough today because each run resumes.
