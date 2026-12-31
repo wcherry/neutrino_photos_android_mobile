@@ -2,7 +2,9 @@ package com.neutrino.photos.core.service
 
 import com.neutrino.shared.core.api.FileDto
 import com.neutrino.shared.core.api.NeutrinoApi
+import com.neutrino.shared.core.crypto.B64
 import com.neutrino.shared.core.crypto.FileCrypto
+import com.neutrino.shared.core.crypto.SealedThumbnail
 import com.neutrino.shared.core.crypto.SecretStream
 import com.neutrino.shared.core.keys.DeviceKeyCheck
 import kotlinx.coroutines.Dispatchers
@@ -31,8 +33,8 @@ class UploadSource(val name: String, val mimeType: String, val length: Long, val
  * which is an upsert, for a server that ignored it in the body. A file with no key ref is unreadable
  * by every client, so that second call is allowed to throw.
  *
- * The cover thumbnail is the one thing sent in the clear, by design: the server cannot make one from
- * ciphertext, and the grid has to draw before any key is unlocked — as the web and iOS send it.
+ * The cover thumbnail is made here, because the server cannot make one from ciphertext, and sealed
+ * with the file's key (neutrino#383).
  */
 class Uploader(private val api: NeutrinoApi, private val keyCheck: DeviceKeyCheck, private val tempDir: File) {
 
@@ -54,8 +56,9 @@ class Uploader(private val api: NeutrinoApi, private val keyCheck: DeviceKeyChec
             }
             val metadata = FileCrypto.encryptMetadata(source.name, source.mimeType, dek)
             val sealed = FileCrypto.sealDek(dek, active.publicKey)
+            val thumbnail = thumbnailBase64?.let(B64::decode)?.let { B64.encode(SealedThumbnail.seal(it, dek)) }
             dek.fill(0)
-            val body = multipart(metadata, folderId, thumbnailBase64, sealed, version, source.name, source.mimeType,
+            val body = multipart(metadata, folderId, thumbnail, sealed, version, source.name, source.mimeType,
                 ProgressFileBody(cipher, "application/octet-stream".toMediaTypeOrNull(), progress))
             val created = api.upload(body)
             api.setFileKey(created.id, sealed, version)
