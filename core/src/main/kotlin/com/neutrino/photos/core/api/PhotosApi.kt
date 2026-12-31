@@ -95,10 +95,16 @@ class PhotosApi(http: OkHttpClient, auth: AuthClient) : NeutrinoApi(http, auth) 
 
     // ── Drive ───────────────────────────────────────────────────────────────────────────────────
 
-    /** The plaintext cover thumbnail a record's `thumbnailUrl` names (`/api/v1/…`), or null when there is none. */
-    suspend fun thumbnail(serverPath: String): ByteArray? = withContext(Dispatchers.IO) {
+    /** A cover thumbnail as stored, which may be sealed, with the caller's copy of the file's key when the server sent it. */
+    class Thumbnail(val bytes: ByteArray, val fileKey: String?, val keyVersion: Int)
+
+    /** The cover thumbnail a record's `thumbnailUrl` names (`/api/v1/…`), or null when there is none. */
+    suspend fun thumbnail(serverPath: String): Thumbnail? = withContext(Dispatchers.IO) {
         try {
-            send { okhttp3.Request.Builder().url(absolute(serverPath)).get() }.use { r -> if (r.isSuccessful) r.body?.bytes() else null }
+            send { okhttp3.Request.Builder().url(absolute(serverPath)).get() }.use { r ->
+                if (!r.isSuccessful) return@use null
+                r.body?.bytes()?.let { Thumbnail(it, r.header("x-file-key"), r.header("x-file-key-version")?.toIntOrNull() ?: 1) }
+            }
         } catch (e: ApiException.Http) {
             if (e.status == 404) null else throw e
         }

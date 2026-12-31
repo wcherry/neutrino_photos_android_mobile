@@ -8,6 +8,7 @@ import com.neutrino.shared.core.crypto.FileCrypto
 import com.neutrino.shared.core.crypto.SecretStream
 import com.neutrino.shared.core.keys.KeyException
 import com.neutrino.shared.core.keys.Keyring
+import com.neutrino.shared.core.crypto.SealedThumbnail
 import com.neutrino.shared.core.keys.openDek
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -84,8 +85,16 @@ class MediaContentService(
         cachedThumbnail(item)?.let { return it }
         val url = item.thumbnailUrl ?: return null
         return lock("t:${item.fileId}").withLock {
-            cachedThumbnail(item) ?: api.thumbnail(url)?.let { bytes -> store(File(thumbs, "${item.fileId}.jpg"), bytes) }
+            cachedThumbnail(item) ?: api.thumbnail(url)?.let { store(File(thumbs, "${item.fileId}.jpg"), picture(item.fileId, it)) }
         }
+    }
+
+    /** The picture in a thumbnail, opened with the file's key if it is sealed. */
+    private suspend fun picture(fileId: String, thumbnail: PhotosApi.Thumbnail): ByteArray {
+        if (!SealedThumbnail.isSealed(thumbnail.bytes)) return thumbnail.bytes
+        val dek = thumbnail.fileKey?.let { openKey(fileId, it, thumbnail.keyVersion) } ?: openKey(fileId)
+            ?: throw MediaException.DecryptionFailed()
+        return SealedThumbnail.open(thumbnail.bytes, dek)
     }
 
     /** What an import already had in hand, so the photo just uploaded draws without a download. */
@@ -187,11 +196,14 @@ class MediaContentService(
     /** The file's own key, or null for a file uploaded before encryption. */
     private suspend fun openKey(fileId: String): ByteArray? {
         val ref = api.fileKey(fileId) ?: return null
+        return openKey(fileId, ref.encryptedFileKey, ref.keyVersion ?: 1)
+    }
+
+    private suspend fun openKey(fileId: String, sealed: String, named: Int): ByteArray {
         val ring = keyring() ?: throw KeyException.NoEncryptionKey()
-        val named = ref.keyVersion ?: 1
-        val (dek, openedWith) = ring.openDek(ref.encryptedFileKey, named)
+        val (dek, openedWith) = ring.openDek(sealed, named)
             ?: throw if (ring.entry(named) == null) MediaException.MissingKeyVersion(named) else MediaException.DecryptionFailed()
-        if (openedWith != named) runCatching { api.setFileKey(fileId, ref.encryptedFileKey, openedWith) }
+        if (openedWith != named) runCatching { api.setFileKey(fileId, sealed, openedWith) }
         return dek
     }
 
