@@ -69,6 +69,7 @@ import com.neutrino.photos.ui.Unavailable
 import com.neutrino.photos.ui.viewer.ViewerItems
 import com.neutrino.shared.android.ui.ConfirmDialog
 import com.neutrino.shared.android.ui.TextInputDialog
+import com.neutrino.shared.android.ui.linesUnlessLarge
 import kotlinx.coroutines.launch
 
 /** The collections every library has, then the user's albums. */
@@ -113,7 +114,7 @@ fun AlbumsScreen() {
                             if (cover != null) Thumbnail(cover, Modifier.fillMaxSize())
                             else Icon(Icons.Filled.Collections, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(album.title, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                        Text(album.title, Modifier.padding(top = 6.dp), maxLines = linesUnlessLarge(), overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                         Text("${album.photoCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     DropdownMenu(menu, { menu = false }) {
