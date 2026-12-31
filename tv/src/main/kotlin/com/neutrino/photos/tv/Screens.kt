@@ -126,7 +126,9 @@ fun SettingsScreen(graph: TvGraph, onBack: () -> Unit) {
             }
         }
     } else {
-        Message(graph.account.auth.email ?: "Signed in", "Neutrino Photos ${BuildConfig.VERSION_NAME}") {
+        val connection = graph.account.settings.connection
+        val version = "Neutrino Photos ${BuildConfig.VERSION_NAME}"
+        Message(graph.account.auth.email ?: "Signed in", if (connection.isSecure) version else "${connection.label}\n$version") {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 FocusedButton("Back to photos", onBack)
                 Button(onClick = { asking = true }) { androidx.tv.material3.Text("Remove this TV") }

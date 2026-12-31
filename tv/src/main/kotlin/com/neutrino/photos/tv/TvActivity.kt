@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
+import com.neutrino.shared.android.ui.auth.UnencryptedServerNotice
 import com.neutrino.shared.android.LocalNeutrinoAccount
 import com.neutrino.shared.android.ui.NeutrinoBrand
 import com.neutrino.shared.android.ui.NeutrinoTheme
@@ -75,5 +76,7 @@ private fun Root(keepAwake: (Boolean) -> Unit) {
             key(keyring) { !graph.account.keys.hasKey } -> KeyScreen(graph)
             else -> key(graph.account.auth.userId) { LibraryScreen(graph) }
         }
+        // Also after setup by code: the phone chose the server, and this TV uses it too.
+        if (signedIn) UnencryptedServerNotice()
     }
 }
